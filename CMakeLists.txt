@@ -44,6 +44,10 @@ add_library(brightness_core STATIC
     src/core/monitor_worker.cpp
     src/core/autostart.hpp
     src/core/autostart.cpp
+    src/ui/theme.hpp
+    src/ui/theme.cpp
+    src/ui/layout.hpp
+    src/ui/layout.cpp
 )
 target_include_directories(brightness_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
