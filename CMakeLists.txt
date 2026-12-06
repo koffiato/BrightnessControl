@@ -40,6 +40,10 @@ add_library(brightness_core STATIC
     src/core/monitor.hpp
     src/core/ddc_backend.hpp
     src/core/ddc_backend.cpp
+    src/core/monitor_worker.hpp
+    src/core/monitor_worker.cpp
+    src/core/autostart.hpp
+    src/core/autostart.cpp
 )
 target_include_directories(brightness_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -48,6 +52,7 @@ target_link_libraries(brightness_core PUBLIC
     brightness_compile_options
     dxva2
     user32
+    advapi32
 )
 
 add_executable(BrightnessControl WIN32
