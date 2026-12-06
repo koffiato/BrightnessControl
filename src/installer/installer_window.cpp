@@ -122,6 +122,8 @@ bool InstallerWindow::CreateAndShow(HINSTANCE instance) {
     ApplyDwmAttributes();
 
     if (auto res = InitializeGraphics(static_cast<UINT>(clientW), static_cast<UINT>(clientH)); !res) {
+        ::DestroyWindow(m_hwnd);
+        m_hwnd = nullptr;
         return false;
     }
 
@@ -155,6 +157,14 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_ERASEBKGND:
         return 1;
 
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        ::BeginPaint(m_hwnd, &ps);
+        ::EndPaint(m_hwnd, &ps);
+        Render();
+        return 0;
+    }
+
     case WM_CLOSE:
         if (m_state == UiState::Running) {
             return 0;
@@ -177,7 +187,10 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (completion) {
             if (*completion) {
                 m_state = UiState::Succeeded;
-                m_progress.percent = 100;
+                {
+                    std::lock_guard lock(m_workerMutex);
+                    m_progress.percent = 100;
+                }
                 m_resultMessage = m_args.uninstallMode
                                       ? L"BrightnessControl has been removed from your PC."
                                       : L"BrightnessControl is installed and ready.";
@@ -199,6 +212,14 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSELEAVE:
         m_trackingMouseLeave = false;
         m_hovered = HitKind::None;
+        if (::GetCapture() != m_hwnd) {
+            m_pressed = HitKind::None;
+        }
+        Render();
+        return 0;
+
+    case WM_CAPTURECHANGED:
+        m_pressed = HitKind::None;
         Render();
         return 0;
 
@@ -546,6 +567,9 @@ void InstallerWindow::ReleaseDeviceResources() noexcept {
 }
 
 void InstallerWindow::Render() {
+    if (m_hwnd == nullptr) {
+        return;
+    }
     if (!m_d2dContext || !m_swapChain || !m_targetBitmap) {
         if (!CreateDeviceResources()) {
             return;
@@ -818,13 +842,16 @@ void InstallerWindow::RenderFrame() {
     const HRESULT endHr = m_d2dContext->EndDraw();
     if (endHr == D2DERR_RECREATE_TARGET) {
         if (CreateDeviceResources()) {
-            return;
+            ::InvalidateRect(m_hwnd, nullptr, FALSE);
         }
+        return;
     }
     if (SUCCEEDED(endHr)) {
         const HRESULT presentHr = m_swapChain->Present(1, 0);
         if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) {
-            (void)CreateDeviceResources();
+            if (CreateDeviceResources()) {
+                ::InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
         }
     }
 }
@@ -867,10 +894,16 @@ void InstallerWindow::OnMouseMove(int pxX, int pxY) {
 void InstallerWindow::OnLButtonDown(int pxX, int pxY) {
     m_showFocusRing = false;
     m_pressed = HitTest(ToDip(pxX), ToDip(pxY));
+    if (m_pressed != HitKind::None) {
+        ::SetCapture(m_hwnd);
+    }
     Render();
 }
 
 void InstallerWindow::OnLButtonUp(int pxX, int pxY) {
+    if (::GetCapture() == m_hwnd) {
+        ::ReleaseCapture();
+    }
     const HitKind hit = HitTest(ToDip(pxX), ToDip(pxY));
     const HitKind wasPressed = m_pressed;
     m_pressed = HitKind::None;
@@ -879,7 +912,9 @@ void InstallerWindow::OnLButtonUp(int pxX, int pxY) {
     if (hit != HitKind::None && hit == wasPressed) {
         ActivateTarget(hit);
     }
-    Render();
+    if (m_hwnd != nullptr) {
+        Render();
+    }
 }
 
 void InstallerWindow::OnKeyDown(WPARAM vk) {
@@ -893,7 +928,9 @@ void InstallerWindow::OnKeyDown(WPARAM vk) {
     if (vk == VK_RETURN) {
         if (m_state == UiState::Idle || m_state == UiState::Succeeded) {
             ActivateTarget(HitKind::PrimaryButton);
-            Render();
+            if (m_hwnd != nullptr) {
+                Render();
+            }
         } else if (m_state == UiState::Failed) {
             ::DestroyWindow(m_hwnd);
         }
@@ -923,7 +960,9 @@ void InstallerWindow::OnKeyDown(WPARAM vk) {
     if (vk == VK_SPACE) {
         m_showFocusRing = true;
         ActivateTarget(m_focused);
-        Render();
+        if (m_hwnd != nullptr) {
+            Render();
+        }
         return;
     }
 

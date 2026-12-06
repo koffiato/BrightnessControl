@@ -150,7 +150,7 @@ ThemePalette LoadSystemTheme() {
 void EnableDarkModeMenus() noexcept {
     HMODULE uxtheme = ::GetModuleHandleW(L"uxtheme.dll");
     if (uxtheme == nullptr) {
-        uxtheme = ::LoadLibraryW(L"uxtheme.dll");
+        uxtheme = ::LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     if (uxtheme == nullptr) {
         return;

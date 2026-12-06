@@ -4,21 +4,47 @@
 #include "ui/theme.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
-#include <cstring>
 #include <memory>
 
 namespace {
 
-[[nodiscard]] bool HasFlag(const wchar_t* cmdLine, const wchar_t* flag) noexcept {
-    return cmdLine != nullptr && ::wcsstr(cmdLine, flag) != nullptr;
+struct StartupFlags {
+    bool standalone = false;
+    bool show = false;
+};
+
+[[nodiscard]] StartupFlags ParseStartupFlags() noexcept {
+    int argc = 0;
+    LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+    if (argv == nullptr) {
+        return {};
+    }
+
+    struct ArgvGuard {
+        LPWSTR* ptr;
+        ~ArgvGuard() { ::LocalFree(ptr); }
+    } guard{argv};
+
+    StartupFlags flags;
+    for (int i = 1; i < argc; ++i) {
+        if (::_wcsicmp(argv[i], L"--standalone") == 0) {
+            flags.standalone = true;
+        } else if (::_wcsicmp(argv[i], L"--show") == 0) {
+            flags.show = true;
+        }
+    }
+    return flags;
 }
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+    const StartupFlags flags = ParseStartupFlags();
+
     brightness::UniqueHandle instanceMutex;
-    if (!HasFlag(lpCmdLine, L"--standalone")) {
+    if (!flags.standalone) {
         instanceMutex.Reset(
             ::CreateMutexW(nullptr, TRUE, L"Local\\BrightnessControl.SingleInstance"));
         if (::GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -40,7 +66,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         return 1;
     }
 
-    if (HasFlag(lpCmdLine, L"--show")) {
+    if (flags.show) {
         flyout.ShowFlyout();
     }
 

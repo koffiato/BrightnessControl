@@ -280,10 +280,21 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         m_trackingMouseLeave = false;
         if (!m_draggingMonitor) {
             m_hovered = {};
+            if (::GetCapture() != m_hwnd) {
+                m_pressed = {};
+            }
             Render();
             if (m_osdMode && ::IsWindowVisible(m_hwnd)) {
                 ::SetTimer(m_hwnd, kOsdHideTimerId, kOsdAutoHideMs, nullptr);
             }
+        }
+        return 0;
+
+    case WM_CAPTURECHANGED:
+        m_draggingMonitor.reset();
+        m_pressed = {};
+        if (::IsWindowVisible(m_hwnd)) {
+            Render();
         }
         return 0;
 
@@ -312,6 +323,9 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         } else if (tr == KeyTransition::Released) {
             ::KillTimer(m_hwnd, kKeyRepeatTimerId);
             m_keyRepeatInitial = false;
+        }
+        if (GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT) {
+            return ::DefWindowProcW(m_hwnd, msg, wParam, lParam);
         }
         return 0;
     }
@@ -362,6 +376,13 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_SETTINGCHANGE:
+        if (lParam != 0) {
+            const auto* param = reinterpret_cast<const wchar_t*>(lParam);
+            if (::_wcsicmp(param, L"ImmersiveColorSet") != 0 &&
+                ::_wcsicmp(param, L"WindowsThemeElement") != 0) {
+                return 0;
+            }
+        }
         m_theme = LoadSystemTheme();
         EnableDarkModeMenus();
         ApplyDwmAttributes();
@@ -779,6 +800,8 @@ void FlyoutWindow::OnLButtonDown(int pxX, int pxY) {
             const int pct = SliderXToPercent(m_layout.rows[hit.monitorIndex].trackRect, dipX);
             ApplyBrightnessToMonitor(hit.monitorIndex, pct);
         }
+    } else if (hit.kind == HitTargetKind::RefreshButton || hit.kind == HitTargetKind::LinkButton) {
+        ::SetCapture(m_hwnd);
     }
 
     Render();
@@ -788,9 +811,9 @@ void FlyoutWindow::OnLButtonUp(int pxX, int pxY) {
     const float dipX = ToDip(pxX);
     const float dipY = ToDip(pxY);
 
-    if (m_draggingMonitor) {
+    m_draggingMonitor.reset();
+    if (::GetCapture() == m_hwnd) {
         ::ReleaseCapture();
-        m_draggingMonitor.reset();
     }
 
     const HitTestResult hit = HitTestLayout(m_layout, dipX, dipY);
@@ -811,6 +834,9 @@ void FlyoutWindow::OnLButtonUp(int pxX, int pxY) {
 }
 
 void FlyoutWindow::OnMouseWheel(int screenX, int screenY, short wheelDelta) {
+    if (m_anim.GetPhase() == FlyoutAnimation::Phase::Closing) {
+        return;
+    }
     POINT pt{screenX, screenY};
     ::ScreenToClient(m_hwnd, &pt);
 
@@ -841,6 +867,9 @@ void FlyoutWindow::OnMouseWheel(int screenX, int screenY, short wheelDelta) {
 }
 
 void FlyoutWindow::OnKeyDown(WPARAM vk) {
+    if (m_anim.GetPhase() == FlyoutAnimation::Phase::Closing) {
+        return;
+    }
     if (vk == VK_ESCAPE) {
         HideFlyout();
         return;
