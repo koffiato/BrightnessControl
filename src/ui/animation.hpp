@@ -1,8 +1,15 @@
 #pragma once
 
+#include "core/monitor.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <format>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <string>
 
 namespace brightness::ui {
 
@@ -138,5 +145,95 @@ private:
     float m_endOpacity = 0.0f;
     float m_opacity = 0.0f;
 };
+
+class TrayIconAnimation {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    static constexpr auto kDuration = std::chrono::milliseconds{0};
+    static constexpr float kStepRotationRad = std::numbers::pi_v<float> / 4.0f;
+
+    void SnapTo(int percent) noexcept {
+        const float b = static_cast<float>(std::clamp(percent, 0, 100)) / 100.0f;
+        m_initialized = true;
+        m_brightness = b;
+    }
+
+    bool AnimateTo(Clock::time_point, int targetPercent, bool) noexcept {
+        SnapTo(targetPercent);
+        return false;
+    }
+
+    bool Tick(Clock::time_point) noexcept {
+        return false;
+    }
+
+    [[nodiscard]] bool IsInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] bool IsAnimating() const noexcept { return false; }
+    [[nodiscard]] float BrightnessRatio() const noexcept { return m_brightness; }
+    [[nodiscard]] float RotationRad() const noexcept { return 0.0f; }
+
+private:
+    bool m_initialized = false;
+    float m_brightness = 1.0f;
+};
+
+[[nodiscard]] inline std::optional<int> ComputeTrayBrightnessPercent(
+    std::span<const MonitorInfo> monitors) noexcept {
+    int sum = 0;
+    std::size_t count = 0;
+    for (const auto& mon : monitors) {
+        if (mon.ddcSupported) {
+            sum += std::clamp(mon.brightnessPercent, 0, 100);
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return std::nullopt;
+    }
+    return static_cast<int>(std::lround(static_cast<double>(sum) / static_cast<double>(count)));
+}
+
+[[nodiscard]] inline std::wstring FormatTrayTooltip(std::span<const MonitorInfo> monitors) {
+    const MonitorInfo* firstControllable = nullptr;
+    std::size_t controllableCount = 0;
+    bool allEqual = true;
+
+    for (const auto& mon : monitors) {
+        if (!mon.ddcSupported) {
+            continue;
+        }
+        if (firstControllable == nullptr) {
+            firstControllable = &mon;
+        } else if (mon.brightnessPercent != firstControllable->brightnessPercent) {
+            allEqual = false;
+        }
+        ++controllableCount;
+    }
+
+    if (controllableCount == 0 || firstControllable == nullptr) {
+        return L"BrightnessControl";
+    }
+    if (controllableCount == 1 || allEqual) {
+        return std::format(L"Brightness: {}%", std::clamp(firstControllable->brightnessPercent, 0, 100));
+    }
+
+    std::wstring joined;
+    for (const auto& mon : monitors) {
+        if (!mon.ddcSupported) {
+            continue;
+        }
+        if (!joined.empty()) {
+            joined.push_back(L'\n');
+        }
+        joined += std::format(L"{}: {}%", mon.name, std::clamp(mon.brightnessPercent, 0, 100));
+    }
+
+    if (joined.size() > 127) {
+        const auto avg = ComputeTrayBrightnessPercent(monitors);
+        return std::format(L"Brightness: {}%", avg.value_or(0));
+    }
+    return joined;
+}
 
 } // namespace brightness::ui

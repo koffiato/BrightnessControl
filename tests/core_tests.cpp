@@ -529,6 +529,69 @@ void TestFlyoutAnimation() {
     EXPECT_NEAR(anim.Opacity(), 0.0f, 0.001f);
 }
 
+void TestTrayIconAnimationAndTooltip() {
+    using namespace brightness::ui;
+    using Clock = TrayIconAnimation::Clock;
+
+    TrayIconAnimation trayAnim;
+    EXPECT_TRUE(!trayAnim.IsInitialized());
+
+    trayAnim.SnapTo(67);
+    EXPECT_TRUE(trayAnim.IsInitialized());
+    EXPECT_TRUE(!trayAnim.IsAnimating());
+    EXPECT_NEAR(trayAnim.BrightnessRatio(), 0.67f, 0.001f);
+    EXPECT_NEAR(trayAnim.RotationRad(), 0.0f, 0.001f);
+
+    // Brightening snaps immediately to 0.80 with no animation delay
+    const auto t0 = Clock::now();
+    EXPECT_TRUE(!trayAnim.AnimateTo(t0, 80, true));
+    EXPECT_TRUE(!trayAnim.IsAnimating());
+    EXPECT_NEAR(trayAnim.BrightnessRatio(), 0.80f, 0.001f);
+    EXPECT_NEAR(trayAnim.RotationRad(), 0.0f, 0.001f);
+    EXPECT_TRUE(!trayAnim.Tick(t0 + TrayIconAnimation::kDuration));
+
+    // Dimming snaps immediately to 0.30 with no animation delay
+    const auto t1 = t0 + std::chrono::milliseconds{500};
+    EXPECT_TRUE(!trayAnim.AnimateTo(t1, 30, true));
+    EXPECT_TRUE(!trayAnim.IsAnimating());
+    EXPECT_NEAR(trayAnim.BrightnessRatio(), 0.30f, 0.001f);
+    EXPECT_NEAR(trayAnim.RotationRad(), 0.0f, 0.001f);
+    EXPECT_TRUE(!trayAnim.Tick(t1 + TrayIconAnimation::kDuration));
+
+    // Reduced motion also snaps immediately without animating
+    EXPECT_TRUE(!trayAnim.AnimateTo(t1 + std::chrono::seconds{1}, 50, false));
+    EXPECT_TRUE(!trayAnim.IsAnimating());
+    EXPECT_NEAR(trayAnim.BrightnessRatio(), 0.50f, 0.001f);
+    EXPECT_NEAR(trayAnim.RotationRad(), 0.0f, 0.001f);
+    EXPECT_TRUE(!trayAnim.Tick(t1 + std::chrono::seconds{1}));
+
+    // ComputeTrayBrightnessPercent & FormatTrayTooltip
+    const std::vector<brightness::MonitorInfo> noMons{};
+    EXPECT_TRUE(!ComputeTrayBrightnessPercent(noMons).has_value());
+    EXPECT_EQ(FormatTrayTooltip(noMons), std::wstring{L"BrightnessControl"});
+
+    const std::vector<brightness::MonitorInfo> oneMon{
+        {.id = 1, .name = L"XWU-CBA", .ddcSupported = true, .brightnessPercent = 67},
+        {.id = 2, .name = L"Unsupported", .ddcSupported = false, .brightnessPercent = 0},
+    };
+    EXPECT_EQ(ComputeTrayBrightnessPercent(oneMon).value_or(-1), 67);
+    EXPECT_EQ(FormatTrayTooltip(oneMon), std::wstring{L"Brightness: 67%"});
+
+    const std::vector<brightness::MonitorInfo> twoEqual{
+        {.id = 1, .name = L"Dell", .ddcSupported = true, .brightnessPercent = 50},
+        {.id = 2, .name = L"LG", .ddcSupported = true, .brightnessPercent = 50},
+    };
+    EXPECT_EQ(ComputeTrayBrightnessPercent(twoEqual).value_or(-1), 50);
+    EXPECT_EQ(FormatTrayTooltip(twoEqual), std::wstring{L"Brightness: 50%"});
+
+    const std::vector<brightness::MonitorInfo> twoDiff{
+        {.id = 1, .name = L"Dell", .ddcSupported = true, .brightnessPercent = 40},
+        {.id = 2, .name = L"LG", .ddcSupported = true, .brightnessPercent = 80},
+    };
+    EXPECT_EQ(ComputeTrayBrightnessPercent(twoDiff).value_or(-1), 60);
+    EXPECT_EQ(FormatTrayTooltip(twoDiff), std::wstring{L"Dell: 40%\nLG: 80%"});
+}
+
 } // namespace
 
 int main() {
@@ -541,6 +604,7 @@ int main() {
     TestPhysicalMonitorZeroHandle();
     TestHidBrightnessParsingAndTracking();
     TestFlyoutAnimation();
+    TestTrayIconAnimationAndTooltip();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";
