@@ -61,10 +61,17 @@ target_link_libraries(brightness_core PUBLIC
 
 add_executable(BrightnessControl WIN32
     src/main.cpp
+    src/ui/d2d_renderer.hpp
+    src/ui/d2d_renderer.cpp
     res/app.manifest
     res/app.rc
 )
 target_link_libraries(BrightnessControl PRIVATE
     brightness_core
     user32
+    d3d11
+    dxgi
+    d2d1
+    dwrite
+    dcomp
 )
