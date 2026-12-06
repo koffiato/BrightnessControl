@@ -15,7 +15,7 @@ namespace {
 constexpr wchar_t kRunSubKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kValueName[] = L"BrightnessControl";
 
-[[nodiscard]] Result<std::wstring> GetCurrentExecutablePath() {
+[[nodiscard]] Result<std::filesystem::path> GetCurrentExecutablePath() {
     std::vector<wchar_t> buffer(MAX_PATH);
     for (;;) {
         const DWORD len = ::GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -23,7 +23,7 @@ constexpr wchar_t kValueName[] = L"BrightnessControl";
             return std::unexpected(FromWin32(::GetLastError(), L"Failed to query executable path"));
         }
         if (len < buffer.size() - 1) {
-            return std::wstring(buffer.data(), len);
+            return std::filesystem::path(std::wstring(buffer.data(), len));
         }
         if (buffer.size() >= 32768) {
             return std::unexpected(Error{ERROR_FILENAME_EXCED_RANGE, L"Executable path exceeds maximum length"});
@@ -47,7 +47,7 @@ bool IsAutostartEnabled() {
     return qStatus == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && size > sizeof(wchar_t);
 }
 
-Result<void> SetAutostartEnabled(bool enable) {
+Result<void> SetAutostartForPath(const std::filesystem::path& exePath, bool enable) {
     UniqueRegKey key;
     const LSTATUS openStatus = ::RegCreateKeyExW(
         HKEY_CURRENT_USER,
@@ -71,12 +71,7 @@ Result<void> SetAutostartEnabled(bool enable) {
         return {};
     }
 
-    auto exePath = GetCurrentExecutablePath();
-    if (!exePath) {
-        return std::unexpected(std::move(exePath.error()));
-    }
-
-    const std::wstring command = std::format(L"\"{}\"", *exePath);
+    const std::wstring command = std::format(L"\"{}\"", exePath.native());
     const DWORD byteSize = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
     const LSTATUS setStatus = ::RegSetValueExW(
         key.Get(),
@@ -90,6 +85,18 @@ Result<void> SetAutostartEnabled(bool enable) {
     }
 
     return {};
+}
+
+Result<void> SetAutostartEnabled(bool enable) {
+    if (!enable) {
+        return SetAutostartForPath({}, false);
+    }
+
+    auto exePath = GetCurrentExecutablePath();
+    if (!exePath) {
+        return std::unexpected(std::move(exePath.error()));
+    }
+    return SetAutostartForPath(*exePath, true);
 }
 
 } // namespace brightness

@@ -5,6 +5,7 @@ project(BrightnessControl VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(BRIGHTNESS_BUILD_TESTS "Build unit tests for brightness_core" ON)
 
@@ -69,6 +70,9 @@ add_executable(BrightnessControl WIN32
     src/ui/flyout_window.cpp
     res/app.manifest
     res/app.rc
+)
+target_include_directories(BrightnessControl PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/res"
 )
 target_link_libraries(BrightnessControl PRIVATE
     brightness_core

@@ -1,4 +1,7 @@
 #include <winver.h>
+#include "installer_resource.h"
+
+IDI_APP_ICON ICON "app.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,0,0,0
