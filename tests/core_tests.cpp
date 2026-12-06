@@ -3,6 +3,7 @@
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
 #include "core/raii.hpp"
+#include "ui/animation.hpp"
 #include "ui/layout.hpp"
 #include "ui/theme.hpp"
 
@@ -434,6 +435,100 @@ void TestHidBrightnessParsingAndTracking() {
     EXPECT_EQ(tracker.OnDeviceRemoved(99), KeyTransition::Unchanged);
 }
 
+void TestFlyoutAnimation() {
+    using namespace brightness::ui;
+    using Clock = FlyoutAnimation::Clock;
+
+    // Easing curves
+    EXPECT_NEAR(EaseOutCubic(-0.5f), 0.0f, 0.001f);
+    EXPECT_NEAR(EaseOutCubic(0.0f), 0.0f, 0.001f);
+    EXPECT_TRUE(EaseOutCubic(0.5f) > 0.5f);
+    EXPECT_NEAR(EaseOutCubic(1.0f), 1.0f, 0.001f);
+    EXPECT_NEAR(EaseOutCubic(1.5f), 1.0f, 0.001f);
+
+    EXPECT_NEAR(EaseInCubic(-0.5f), 0.0f, 0.001f);
+    EXPECT_NEAR(EaseInCubic(0.0f), 0.0f, 0.001f);
+    EXPECT_TRUE(EaseInCubic(0.5f) < 0.5f);
+    EXPECT_NEAR(EaseInCubic(1.0f), 1.0f, 0.001f);
+    EXPECT_NEAR(EaseInCubic(1.5f), 1.0f, 0.001f);
+
+    const auto t0 = Clock::now();
+    FlyoutAnimation anim;
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Hidden);
+    EXPECT_TRUE(!anim.IsAnimating());
+
+    // Opening lifecycle (18 -> 0 DIPs, 0 -> 1 opacity)
+    anim.StartOpen(t0, 18.0f, true);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Opening);
+    EXPECT_TRUE(anim.IsAnimating());
+    EXPECT_NEAR(anim.OffsetDip(), 18.0f, 0.01f);
+    EXPECT_NEAR(anim.Opacity(), 0.0f, 0.01f);
+
+    EXPECT_TRUE(anim.Tick(t0 + std::chrono::milliseconds{90}));
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Opening);
+    EXPECT_TRUE(anim.OffsetDip() > 0.0f && anim.OffsetDip() < 9.0f);
+    EXPECT_TRUE(anim.Opacity() > 0.5f && anim.Opacity() < 1.0f);
+
+    EXPECT_TRUE(!anim.Tick(t0 + FlyoutAnimation::kOpenDuration));
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Open);
+    EXPECT_TRUE(!anim.IsAnimating());
+    EXPECT_NEAR(anim.OffsetDip(), 0.0f, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), 1.0f, 0.001f);
+
+    // Closing lifecycle (0 -> 14 DIPs, 1 -> 0 opacity)
+    const auto tClose = t0 + std::chrono::milliseconds{300};
+    anim.StartClose(tClose, 14.0f, true);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Closing);
+    EXPECT_TRUE(anim.IsAnimating());
+    EXPECT_NEAR(anim.OffsetDip(), 0.0f, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), 1.0f, 0.001f);
+
+    EXPECT_TRUE(anim.Tick(tClose + std::chrono::milliseconds{60}));
+    const float midCloseOffset = anim.OffsetDip();
+    const float midCloseOpacity = anim.Opacity();
+    EXPECT_TRUE(midCloseOffset > 0.0f && midCloseOffset < 14.0f);
+    EXPECT_TRUE(midCloseOpacity > 0.0f && midCloseOpacity < 1.0f);
+
+    // Mid-close reversal back to open preserves current offset and opacity
+    const auto tRevOpen = tClose + std::chrono::milliseconds{60};
+    anim.StartOpen(tRevOpen, 18.0f, true);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Opening);
+    EXPECT_NEAR(anim.OffsetDip(), midCloseOffset, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), midCloseOpacity, 0.001f);
+
+    // Finish reversed open then test mid-open reversal to close
+    EXPECT_TRUE(!anim.Tick(tRevOpen + FlyoutAnimation::kOpenDuration));
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Open);
+
+    const auto tOpen2 = tRevOpen + std::chrono::milliseconds{300};
+    anim.ForceHidden();
+    anim.StartOpen(tOpen2, 18.0f, true);
+    EXPECT_TRUE(anim.Tick(tOpen2 + std::chrono::milliseconds{50}));
+    const float midOpenOffset = anim.OffsetDip();
+    const float midOpenOpacity = anim.Opacity();
+    anim.StartClose(tOpen2 + std::chrono::milliseconds{50}, 14.0f, true);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Closing);
+    EXPECT_NEAR(anim.OffsetDip(), midOpenOffset, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), midOpenOpacity, 0.001f);
+
+    EXPECT_TRUE(!anim.Tick(tOpen2 + std::chrono::milliseconds{50} + FlyoutAnimation::kCloseDuration));
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Hidden);
+    EXPECT_NEAR(anim.OffsetDip(), 14.0f, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), 0.0f, 0.001f);
+
+    // Reduced-motion instantaneous transitions
+    anim.StartOpen(tOpen2, 18.0f, false);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Open);
+    EXPECT_TRUE(!anim.IsAnimating());
+    EXPECT_NEAR(anim.OffsetDip(), 0.0f, 0.001f);
+    EXPECT_NEAR(anim.Opacity(), 1.0f, 0.001f);
+
+    anim.StartClose(tOpen2, 14.0f, false);
+    EXPECT_EQ(anim.GetPhase(), FlyoutAnimation::Phase::Hidden);
+    EXPECT_TRUE(!anim.IsAnimating());
+    EXPECT_NEAR(anim.Opacity(), 0.0f, 0.001f);
+}
+
 } // namespace
 
 int main() {
@@ -445,6 +540,7 @@ int main() {
     TestMonitorWorkerRefreshThenWrite();
     TestPhysicalMonitorZeroHandle();
     TestHidBrightnessParsingAndTracking();
+    TestFlyoutAnimation();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";

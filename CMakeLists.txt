@@ -51,6 +51,7 @@ add_library(brightness_core STATIC
     src/ui/theme.cpp
     src/ui/layout.hpp
     src/ui/layout.cpp
+    src/ui/animation.hpp
 )
 target_include_directories(brightness_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
