@@ -208,6 +208,10 @@ void FluentGdiRenderer::BlendPremultipliedPixel(int px, int py, float r, float g
 }
 
 void FluentGdiRenderer::FillRect(const RectF& rectDip, ColorF color) noexcept {
+    color.a *= m_opacity;
+    if (color.a <= 0.0f) {
+        return;
+    }
     const int x0 = std::max(0, static_cast<int>(std::floor(rectDip.left * m_scale)));
     const int y0 = std::max(0, static_cast<int>(std::floor(rectDip.top * m_scale)));
     const int x1 = std::min(static_cast<int>(m_width), static_cast<int>(std::ceil(rectDip.right * m_scale)));
@@ -234,6 +238,10 @@ void FluentGdiRenderer::FillRect(const RectF& rectDip, ColorF color) noexcept {
 }
 
 void FluentGdiRenderer::FillRoundedRect(const RectF& rectDip, float radiusDip, ColorF color) noexcept {
+    color.a *= m_opacity;
+    if (color.a <= 0.0f) {
+        return;
+    }
     const float left = rectDip.left * m_scale;
     const float top = rectDip.top * m_scale;
     const float right = rectDip.right * m_scale;
@@ -272,6 +280,10 @@ void FluentGdiRenderer::FillRoundedRect(const RectF& rectDip, float radiusDip, C
 }
 
 void FluentGdiRenderer::DrawRoundedRect(const RectF& rectDip, float radiusDip, float strokeDip, ColorF color) noexcept {
+    color.a *= m_opacity;
+    if (color.a <= 0.0f) {
+        return;
+    }
     const float left = rectDip.left * m_scale;
     const float top = rectDip.top * m_scale;
     const float right = rectDip.right * m_scale;
@@ -311,6 +323,10 @@ void FluentGdiRenderer::DrawRoundedRect(const RectF& rectDip, float radiusDip, f
 }
 
 void FluentGdiRenderer::FillCircle(float cxDip, float cyDip, float radiusDip, ColorF color) noexcept {
+    color.a *= m_opacity;
+    if (color.a <= 0.0f) {
+        return;
+    }
     const float cx = cxDip * m_scale;
     const float cy = cyDip * m_scale;
     const float r = radiusDip * m_scale;
@@ -335,6 +351,10 @@ void FluentGdiRenderer::FillCircle(float cxDip, float cyDip, float radiusDip, Co
 }
 
 void FluentGdiRenderer::DrawCircle(float cxDip, float cyDip, float radiusDip, float strokeDip, ColorF color) noexcept {
+    color.a *= m_opacity;
+    if (color.a <= 0.0f) {
+        return;
+    }
     const float cx = cxDip * m_scale;
     const float cy = cyDip * m_scale;
     const float r = radiusDip * m_scale;
@@ -365,7 +385,8 @@ void FluentGdiRenderer::DrawTextAlpha(
     const RectF& rectDip,
     ColorF color,
     UINT dtFlags) noexcept {
-    if (text.empty() || font == nullptr || m_textDc == nullptr || m_textBits == nullptr) {
+    color.a *= m_opacity;
+    if (text.empty() || font == nullptr || m_textDc == nullptr || m_textBits == nullptr || color.a <= 0.0f) {
         return;
     }
 
@@ -468,9 +489,14 @@ void FluentGdiRenderer::Paint(
 
     const FlyoutLayout& layout = *state.layout;
     const ThemePalette& theme = *state.theme;
+    m_opacity = std::clamp(state.contentOpacity, 0.0f, 1.0f);
 
-    // Clear to transparent black so Windows 11 DWM Acrylic backdrop shows through.
+    // Clear to transparent black so Windows 11 DWM Mica backdrop shows through.
     std::memset(m_canvasBits, 0, static_cast<std::size_t>(m_width) * static_cast<std::size_t>(m_height) * 4);
+    if (m_opacity <= 0.0f) {
+        ::BitBlt(targetDc, 0, 0, static_cast<int>(m_width), static_cast<int>(m_height), m_canvasDc, 0, 0, SRCCOPY);
+        return;
+    }
 
     // Header title
     DrawTextAlpha(

@@ -26,6 +26,7 @@ struct UiRenderState {
     std::optional<std::size_t> draggingMonitor;
     std::optional<std::size_t> focusedMonitor;
     bool showKeyboardFocus = false;
+    float contentOpacity = 1.0f;
 };
 
 class FluentGdiRenderer {
@@ -72,6 +73,7 @@ private:
     UINT m_height = 0;
     float m_scale = 1.0f;
     float m_fontDpi = 0.0f;
+    float m_opacity = 1.0f;
 
     HDC m_canvasDc = nullptr;
     HBITMAP m_canvasBitmap = nullptr;

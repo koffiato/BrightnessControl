@@ -25,6 +25,14 @@ namespace {
     return 96u;
 }
 
+[[nodiscard]] bool AreSystemAnimationsEnabled() noexcept {
+    BOOL enabled = TRUE;
+    if (::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+        return enabled != FALSE;
+    }
+    return true;
+}
+
 } // namespace
 
 FlyoutWindow::FlyoutWindow(std::unique_ptr<IMonitorBackend> backend) {
@@ -187,6 +195,8 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         state.draggingMonitor = m_draggingMonitor;
         state.focusedMonitor = m_focusedMonitor;
         state.showKeyboardFocus = m_showKeyboardFocus;
+        state.contentOpacity = m_anim.Opacity();
+        m_lastRenderedOpacity = state.contentOpacity;
 
         m_renderer.Paint(hdc, m_hwnd, pxW, pxH, static_cast<float>(m_dpi), state);
         ::EndPaint(m_hwnd, &ps);
@@ -336,6 +346,18 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        if (wParam == kAnimTimerId) {
+            const bool active = m_anim.Tick(FlyoutAnimation::Clock::now());
+            if (m_anim.GetPhase() == FlyoutAnimation::Phase::Hidden) {
+                FinishHide();
+            } else {
+                ApplyAnimationStep();
+                if (!active) {
+                    ::KillTimer(m_hwnd, kAnimTimerId);
+                }
+            }
+            return 0;
+        }
         break;
 
     case WM_SETTINGCHANGE:
@@ -373,6 +395,7 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY:
         ::KillTimer(m_hwnd, kKeyRepeatTimerId);
         ::KillTimer(m_hwnd, kOsdHideTimerId);
+        ::KillTimer(m_hwnd, kAnimTimerId);
         m_hidListener.Unregister();
         if (m_worker) {
             m_worker->Stop();
@@ -419,7 +442,7 @@ void FlyoutWindow::UpdateLayout() {
     m_layout = ComputeFlyoutLayout(m_monitors.size(), controllable, m_isLoading);
 }
 
-void FlyoutWindow::PositionAndResizeFlyout() {
+void FlyoutWindow::ComputeAnchorGeometry() {
     if (m_hwnd == nullptr) {
         return;
     }
@@ -465,14 +488,55 @@ void FlyoutWindow::PositionAndResizeFlyout() {
     // Handle top-aligned taskbar vs bottom-aligned taskbar.
     if (mi.rcWork.top > mi.rcMonitor.top) {
         y = mi.rcWork.top + margin;
+        m_slideSign = -1.0f;
     } else {
         y = mi.rcWork.bottom - pxH - margin;
+        m_slideSign = 1.0f;
     }
     const int minY = mi.rcWork.top + margin;
     const int maxY = std::max(minY, static_cast<int>(mi.rcWork.bottom) - pxH - margin);
     y = std::clamp(y, minY, maxY);
 
-    ::SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, pxW, pxH, SWP_NOACTIVATE);
+    m_anchorX = x;
+    m_anchorY = y;
+    m_anchorW = pxW;
+    m_anchorH = pxH;
+}
+
+void FlyoutWindow::PositionAndResizeFlyout() {
+    if (m_hwnd == nullptr) {
+        return;
+    }
+
+    ComputeAnchorGeometry();
+    const int y = m_anchorY + ToPx(m_anim.OffsetDip());
+    ::SetWindowPos(m_hwnd, HWND_TOPMOST, m_anchorX, y, m_anchorW, m_anchorH, SWP_NOACTIVATE);
+}
+
+void FlyoutWindow::ApplyAnimationStep() {
+    if (m_hwnd == nullptr) {
+        return;
+    }
+
+    const int y = m_anchorY + ToPx(m_anim.OffsetDip());
+    ::SetWindowPos(m_hwnd, HWND_TOPMOST, m_anchorX, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (std::fabs(m_anim.Opacity() - m_lastRenderedOpacity) > 0.005f) {
+        Render();
+    }
+}
+
+void FlyoutWindow::FinishHide() {
+    if (m_hwnd == nullptr) {
+        return;
+    }
+
+    ::KillTimer(m_hwnd, kAnimTimerId);
+    ::KillTimer(m_hwnd, kOsdHideTimerId);
+    m_anim.ForceHidden();
+    m_lastRenderedOpacity = -1.0f;
+    ::ShowWindow(m_hwnd, SW_HIDE);
+    m_renderer.ReleaseBuffers();
+    ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
 }
 
 void FlyoutWindow::Render() {
@@ -505,11 +569,22 @@ void FlyoutWindow::ShowFlyout() {
         }
     }
 
-    PositionAndResizeFlyout();
+    ComputeAnchorGeometry();
+    m_anim.StartOpen(FlyoutAnimation::Clock::now(), m_slideSign * kOpenSlideDip, AreSystemAnimationsEnabled());
+    m_lastRenderedOpacity = -1.0f;
+
+    const int y = m_anchorY + ToPx(m_anim.OffsetDip());
+    ::SetWindowPos(m_hwnd, HWND_TOPMOST, m_anchorX, y, m_anchorW, m_anchorH, SWP_NOACTIVATE);
     ::ShowWindow(m_hwnd, SW_SHOW);
     ::InvalidateRect(m_hwnd, nullptr, FALSE);
     ::UpdateWindow(m_hwnd);
     ::SetForegroundWindow(m_hwnd);
+
+    if (m_anim.IsAnimating()) {
+        ::SetTimer(m_hwnd, kAnimTimerId, kAnimFrameMs, nullptr);
+    } else {
+        ::KillTimer(m_hwnd, kAnimTimerId);
+    }
 }
 
 void FlyoutWindow::ShowFlyoutOsd() {
@@ -517,17 +592,31 @@ void FlyoutWindow::ShowFlyoutOsd() {
         return;
     }
 
-    if (!::IsWindowVisible(m_hwnd)) {
+    const bool wasVisible = ::IsWindowVisible(m_hwnd) != FALSE;
+    if (!wasVisible || m_anim.GetPhase() == FlyoutAnimation::Phase::Closing) {
         m_theme = LoadSystemTheme();
         ApplyDwmAttributes();
         m_showKeyboardFocus = false;
         m_osdMode = true;
 
-        PositionAndResizeFlyout();
-        ::ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
-        ::DefWindowProcW(m_hwnd, WM_NCACTIVATE, TRUE, static_cast<LPARAM>(-1));
+        ComputeAnchorGeometry();
+        m_anim.StartOpen(FlyoutAnimation::Clock::now(), m_slideSign * kOpenSlideDip, AreSystemAnimationsEnabled());
+        m_lastRenderedOpacity = -1.0f;
+
+        const int y = m_anchorY + ToPx(m_anim.OffsetDip());
+        ::SetWindowPos(m_hwnd, HWND_TOPMOST, m_anchorX, y, m_anchorW, m_anchorH, SWP_NOACTIVATE);
+        if (!wasVisible) {
+            ::ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+            ::DefWindowProcW(m_hwnd, WM_NCACTIVATE, TRUE, static_cast<LPARAM>(-1));
+        }
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         ::UpdateWindow(m_hwnd);
+
+        if (m_anim.IsAnimating()) {
+            ::SetTimer(m_hwnd, kAnimTimerId, kAnimFrameMs, nullptr);
+        } else {
+            ::KillTimer(m_hwnd, kAnimTimerId);
+        }
     } else {
         Render();
     }
@@ -551,9 +640,18 @@ void FlyoutWindow::HideFlyout() {
     m_hovered = {};
     m_pressed = {};
     m_showKeyboardFocus = false;
-    ::ShowWindow(m_hwnd, SW_HIDE);
-    m_renderer.ReleaseBuffers();
-    ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+
+    if (!::IsWindowVisible(m_hwnd)) {
+        FinishHide();
+        return;
+    }
+
+    m_anim.StartClose(FlyoutAnimation::Clock::now(), m_slideSign * kCloseSlideDip, AreSystemAnimationsEnabled());
+    if (!m_anim.IsAnimating()) {
+        FinishHide();
+    } else {
+        ::SetTimer(m_hwnd, kAnimTimerId, kAnimFrameMs, nullptr);
+    }
 }
 
 void FlyoutWindow::ToggleFlyout() {
@@ -561,7 +659,7 @@ void FlyoutWindow::ToggleFlyout() {
         return;
     }
 
-    if (::IsWindowVisible(m_hwnd)) {
+    if (::IsWindowVisible(m_hwnd) && m_anim.GetPhase() != FlyoutAnimation::Phase::Closing) {
         HideFlyout();
     } else if ((::GetTickCount64() - m_lastDeactivateTick) > 200) {
         ShowFlyout();
@@ -615,6 +713,9 @@ void FlyoutWindow::HandleContextMenu() {
 }
 
 void FlyoutWindow::OnMouseMove(int pxX, int pxY) {
+    if (m_anim.GetPhase() == FlyoutAnimation::Phase::Closing) {
+        return;
+    }
     if (!m_trackingMouseLeave) {
         TRACKMOUSEEVENT tme{};
         tme.cbSize = sizeof(tme);
@@ -653,6 +754,9 @@ void FlyoutWindow::OnMouseMove(int pxX, int pxY) {
 }
 
 void FlyoutWindow::OnLButtonDown(int pxX, int pxY) {
+    if (m_anim.GetPhase() == FlyoutAnimation::Phase::Closing) {
+        return;
+    }
     if (m_osdMode) {
         m_osdMode = false;
         ::KillTimer(m_hwnd, kOsdHideTimerId);

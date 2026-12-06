@@ -3,6 +3,7 @@
 #include "core/hid_brightness.hpp"
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
+#include "ui/animation.hpp"
 #include "ui/fluent_gdi_renderer.hpp"
 #include "ui/layout.hpp"
 #include "ui/theme.hpp"
@@ -43,15 +44,22 @@ private:
     static constexpr UINT WM_APP_BRIGHTNESS_RESULT = WM_APP + 3;
     static constexpr UINT_PTR kKeyRepeatTimerId = 1;
     static constexpr UINT_PTR kOsdHideTimerId = 2;
+    static constexpr UINT_PTR kAnimTimerId = 3;
     static constexpr UINT kKeyRepeatInitialDelayMs = 400;
     static constexpr UINT kKeyRepeatIntervalMs = 90;
     static constexpr UINT kOsdAutoHideMs = 2000;
+    static constexpr UINT kAnimFrameMs = 10;
+    static constexpr float kOpenSlideDip = 18.0f;
+    static constexpr float kCloseSlideDip = 14.0f;
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     void ApplyDwmAttributes();
+    void ComputeAnchorGeometry();
     void PositionAndResizeFlyout();
+    void ApplyAnimationStep();
+    void FinishHide();
     void UpdateLayout();
     void Render();
     void HandleTrayMessage(WPARAM wParam, LPARAM lParam);
@@ -95,6 +103,14 @@ private:
     bool m_osdMode = false;
     bool m_keyRepeatInitial = false;
     ULONGLONG m_lastDeactivateTick = 0;
+
+    FlyoutAnimation m_anim;
+    int m_anchorX = 0;
+    int m_anchorY = 0;
+    int m_anchorW = 0;
+    int m_anchorH = 0;
+    float m_slideSign = 1.0f;
+    float m_lastRenderedOpacity = -1.0f;
 
     HidBrightnessListener m_hidListener;
 
