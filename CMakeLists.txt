@@ -37,12 +37,17 @@ add_library(brightness_core STATIC
     src/core/error.cpp
     src/core/raii.hpp
     src/core/brightness_math.hpp
+    src/core/monitor.hpp
+    src/core/ddc_backend.hpp
+    src/core/ddc_backend.cpp
 )
 target_include_directories(brightness_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 target_link_libraries(brightness_core PUBLIC
     brightness_compile_options
+    dxva2
+    user32
 )
 
 add_executable(BrightnessControl WIN32
