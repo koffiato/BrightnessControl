@@ -60,6 +60,25 @@ target_link_libraries(brightness_core PUBLIC
     advapi32
 )
 
+add_library(installer_engine STATIC
+    src/installer/installer_engine.hpp
+    src/installer/installer_engine.cpp
+)
+target_include_directories(installer_engine PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_include_directories(installer_engine PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/res"
+)
+target_link_libraries(installer_engine PUBLIC
+    brightness_core
+    shell32
+    ole32
+    uuid
+    advapi32
+    user32
+)
+
 add_executable(BrightnessControl WIN32
     src/main.cpp
     src/ui/d2d_renderer.hpp
