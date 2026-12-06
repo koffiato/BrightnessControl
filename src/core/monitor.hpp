@@ -3,6 +3,7 @@
 #include "core/error.hpp"
 
 #include <cstdint>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -26,8 +27,11 @@ class IMonitorBackend {
 public:
     virtual ~IMonitorBackend() = default;
 
-    [[nodiscard]] virtual std::vector<MonitorInfo> Enumerate() = 0;
-    [[nodiscard]] virtual Result<void> SetBrightness(MonitorId id, int percent) = 0;
+    [[nodiscard]] virtual std::vector<MonitorInfo> Enumerate(std::stop_token stopToken = {}) = 0;
+    [[nodiscard]] virtual Result<void> SetBrightness(
+        MonitorId id,
+        int percent,
+        std::stop_token stopToken = {}) = 0;
 };
 
 } // namespace brightness

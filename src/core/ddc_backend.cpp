@@ -9,9 +9,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <format>
+#include <mutex>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 
 namespace brightness {
@@ -120,20 +121,46 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
     return TRUE;
 }
 
+[[nodiscard]] bool InterruptibleSleep(
+    std::chrono::milliseconds duration,
+    const std::stop_token& stopToken) {
+    if (stopToken.stop_requested()) {
+        return true;
+    }
+    if (!stopToken.stop_possible()) {
+        // Detached unit-test calls without a worker stop_source fall through safely.
+        std::mutex dummyMutex;
+        std::unique_lock lock(dummyMutex);
+        std::condition_variable cv;
+        cv.wait_for(lock, duration);
+        return false;
+    }
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    std::condition_variable_any cv;
+    return cv.wait_for(lock, stopToken, duration, [&] { return stopToken.stop_requested(); });
+}
+
 [[nodiscard]] bool QueryBrightnessWithRetry(
     HANDLE h,
     DWORD& minB,
     DWORD& curB,
     DWORD& maxB,
-    bool& useLowLevelVcp) {
+    bool& useLowLevelVcp,
+    const std::stop_token& stopToken) {
     for (int attempt = 0; attempt < 3; ++attempt) {
+        if (stopToken.stop_requested()) {
+            return false;
+        }
         if (::GetMonitorBrightness(h, &minB, &curB, &maxB) && maxB > minB) {
             useLowLevelVcp = false;
             return true;
         }
 
         // VESA DDC/CI requires an I2C settle pause between consecutive bus queries.
-        std::this_thread::sleep_for(kVesaI2cSettleDelay);
+        if (InterruptibleSleep(kVesaI2cSettleDelay, stopToken)) {
+            return false;
+        }
 
         DWORD curVcp = 0;
         DWORD maxVcp = 0;
@@ -145,39 +172,83 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
             return true;
         }
 
-        if (attempt + 1 < 3) {
-            std::this_thread::sleep_for(kRetryBackoffDelay);
+        if (attempt + 1 < 3 && InterruptibleSleep(kRetryBackoffDelay, stopToken)) {
+            return false;
         }
     }
     return false;
 }
 
-[[nodiscard]] bool TryWrite(HANDLE h, DWORD hwVal, bool& useLowLevelVcp) {
+[[nodiscard]] bool TryWrite(
+    HANDLE h,
+    int clampedPercent,
+    std::uint32_t& minBrightness,
+    std::uint32_t& maxBrightness,
+    bool& useLowLevelVcp,
+    DWORD& outLastErr,
+    const std::stop_token& stopToken) {
+    if (stopToken.stop_requested()) {
+        outLastErr = ERROR_OPERATION_ABORTED;
+        return false;
+    }
+
+    DWORD hwVal = math::PercentToHardware(clampedPercent, minBrightness, maxBrightness);
     if (!useLowLevelVcp) {
         if (::SetMonitorBrightness(h, hwVal)) {
             return true;
         }
-        std::this_thread::sleep_for(kWriteSwitchDelay);
+        outLastErr = ::GetLastError();
+
+        if (InterruptibleSleep(kWriteSwitchDelay, stopToken)) {
+            outLastErr = ERROR_OPERATION_ABORTED;
+            return false;
+        }
+
+        DWORD curVcp = 0;
+        DWORD maxVcp = 0;
+        if (::GetVCPFeatureAndVCPFeatureReply(h, kVcpLuminanceCode, nullptr, &curVcp, &maxVcp) && maxVcp > 0) {
+            minBrightness = 0;
+            maxBrightness = maxVcp;
+            hwVal = math::PercentToHardware(clampedPercent, minBrightness, maxBrightness);
+        }
+
         if (::SetVCPFeature(h, kVcpLuminanceCode, hwVal)) {
             useLowLevelVcp = true;
             return true;
         }
+        outLastErr = ::GetLastError();
     } else {
         if (::SetVCPFeature(h, kVcpLuminanceCode, hwVal)) {
             return true;
         }
-        std::this_thread::sleep_for(kWriteSwitchDelay);
+        outLastErr = ::GetLastError();
+
+        if (InterruptibleSleep(kWriteSwitchDelay, stopToken)) {
+            outLastErr = ERROR_OPERATION_ABORTED;
+            return false;
+        }
+
+        DWORD minHl = 0;
+        DWORD curHl = 0;
+        DWORD maxHl = 0;
+        if (::GetMonitorBrightness(h, &minHl, &curHl, &maxHl) && maxHl > minHl) {
+            minBrightness = minHl;
+            maxBrightness = maxHl;
+            hwVal = math::PercentToHardware(clampedPercent, minBrightness, maxBrightness);
+        }
+
         if (::SetMonitorBrightness(h, hwVal)) {
             useLowLevelVcp = false;
             return true;
         }
+        outLastErr = ::GetLastError();
     }
     return false;
 }
 
 } // namespace
 
-std::vector<MonitorInfo> DdcBackend::Enumerate() {
+std::vector<MonitorInfo> DdcBackend::Enumerate(std::stop_token stopToken) {
     m_entries.clear();
 
     const auto edidNames = QueryEdidDisplayNames();
@@ -189,6 +260,9 @@ std::vector<MonitorInfo> DdcBackend::Enumerate() {
     std::vector<MonitorInfo> result;
 
     for (HMONITOR hMon : enumCtx.monitors) {
+        if (stopToken.stop_requested()) {
+            return result;
+        }
         MONITORINFOEXW mi{};
         mi.cbSize = sizeof(mi);
         if (!::GetMonitorInfoW(hMon, &mi)) {
@@ -216,6 +290,9 @@ std::vector<MonitorInfo> DdcBackend::Enumerate() {
         }
 
         for (DWORD i = 0; i < physCount; ++i) {
+            if (stopToken.stop_requested()) {
+                return result;
+            }
             PhysicalEntry entry;
             entry.handle = std::move(ownedHandles[i]);
             entry.physicalIndex = i;
@@ -242,12 +319,15 @@ std::vector<MonitorInfo> DdcBackend::Enumerate() {
             DWORD minB = 0;
             DWORD curB = 0;
             DWORD maxB = 0;
-            if (QueryBrightnessWithRetry(entry.handle.Get(), minB, curB, maxB, entry.useLowLevelVcp)) {
+            if (QueryBrightnessWithRetry(entry.handle.Get(), minB, curB, maxB, entry.useLowLevelVcp, stopToken)) {
                 entry.info.ddcSupported = true;
                 entry.info.minBrightness = minB;
                 entry.info.maxBrightness = maxB;
                 entry.info.brightnessPercent = math::HardwareToPercent(curB, minB, maxB);
             } else {
+                if (stopToken.stop_requested()) {
+                    return result;
+                }
                 entry.info.ddcSupported = false;
                 entry.info.statusText = L"DDC/CI not supported";
             }
@@ -305,7 +385,11 @@ bool DdcBackend::ReacquireEntryHandle(PhysicalEntry& entry) {
     return false;
 }
 
-Result<void> DdcBackend::SetBrightness(MonitorId id, int percent) {
+Result<void> DdcBackend::SetBrightness(MonitorId id, int percent, std::stop_token stopToken) {
+    if (stopToken.stop_requested()) {
+        return std::unexpected(Error{ERROR_OPERATION_ABORTED, L"Brightness update cancelled"});
+    }
+
     const auto it = std::ranges::find_if(m_entries, [id](const PhysicalEntry& entry) {
         return entry.info.id == id;
     });
@@ -317,20 +401,49 @@ Result<void> DdcBackend::SetBrightness(MonitorId id, int percent) {
     }
 
     const int clamped = math::ClampPercent(percent);
-    const DWORD hwVal = math::PercentToHardware(clamped, it->info.minBrightness, it->info.maxBrightness);
+    DWORD lastErr = ERROR_GEN_FAILURE;
 
-    bool ok = TryWrite(it->handle.Get(), hwVal, it->useLowLevelVcp);
-    if (!ok) {
-        std::this_thread::sleep_for(kWriteRetryDelay);
-        ok = TryWrite(it->handle.Get(), hwVal, it->useLowLevelVcp);
+    bool ok = TryWrite(
+        it->handle.Get(),
+        clamped,
+        it->info.minBrightness,
+        it->info.maxBrightness,
+        it->useLowLevelVcp,
+        lastErr,
+        stopToken);
+    if (!ok && !stopToken.stop_requested()) {
+        if (!InterruptibleSleep(kWriteRetryDelay, stopToken)) {
+            ok = TryWrite(
+                it->handle.Get(),
+                clamped,
+                it->info.minBrightness,
+                it->info.maxBrightness,
+                it->useLowLevelVcp,
+                lastErr,
+                stopToken);
+        } else {
+            lastErr = ERROR_OPERATION_ABORTED;
+        }
     }
-    if (!ok && ReacquireEntryHandle(*it)) {
-        std::this_thread::sleep_for(kVesaI2cSettleDelay);
-        ok = TryWrite(it->handle.Get(), hwVal, it->useLowLevelVcp);
+    if (!ok && !stopToken.stop_requested() && ReacquireEntryHandle(*it)) {
+        if (!InterruptibleSleep(kVesaI2cSettleDelay, stopToken)) {
+            ok = TryWrite(
+                it->handle.Get(),
+                clamped,
+                it->info.minBrightness,
+                it->info.maxBrightness,
+                it->useLowLevelVcp,
+                lastErr,
+                stopToken);
+        } else {
+            lastErr = ERROR_OPERATION_ABORTED;
+        }
     }
 
     if (!ok) {
-        return std::unexpected(FromWin32(::GetLastError(), L"Failed to set monitor brightness"));
+        return std::unexpected(FromWin32(
+            lastErr != ERROR_SUCCESS ? lastErr : ERROR_GEN_FAILURE,
+            L"Failed to set monitor brightness"));
     }
 
     it->info.brightnessPercent = clamped;

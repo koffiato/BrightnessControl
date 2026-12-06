@@ -17,8 +17,11 @@ public:
     DdcBackend(DdcBackend&&) = delete;
     DdcBackend& operator=(DdcBackend&&) = delete;
 
-    [[nodiscard]] std::vector<MonitorInfo> Enumerate() override;
-    [[nodiscard]] Result<void> SetBrightness(MonitorId id, int percent) override;
+    [[nodiscard]] std::vector<MonitorInfo> Enumerate(std::stop_token stopToken = {}) override;
+    [[nodiscard]] Result<void> SetBrightness(
+        MonitorId id,
+        int percent,
+        std::stop_token stopToken = {}) override;
 
 private:
     struct PhysicalEntry {

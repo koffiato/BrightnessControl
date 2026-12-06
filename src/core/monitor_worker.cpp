@@ -119,7 +119,7 @@ void MonitorWorker::Run(std::stop_token stopToken) {
         }
 
         if (doRefresh && m_backend) {
-            auto monitors = m_backend->Enumerate();
+            auto monitors = m_backend->Enumerate(stopToken);
             if (!stopToken.stop_requested() && m_callbacks.onMonitorsRefreshed) {
                 m_callbacks.onMonitorsRefreshed(std::move(monitors));
             }
@@ -129,7 +129,7 @@ void MonitorWorker::Run(std::stop_token stopToken) {
             if (stopToken.stop_requested() || !m_backend) {
                 break;
             }
-            auto res = m_backend->SetBrightness(id, percent);
+            auto res = m_backend->SetBrightness(id, percent, stopToken);
             {
                 std::lock_guard lock(m_mutex);
                 m_lastWriteTimes[id] = Clock::now();

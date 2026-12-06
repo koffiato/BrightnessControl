@@ -93,7 +93,7 @@ private:
     std::vector<MonitorInfo> m_monitors;
     bool m_isLoading = true;
     bool m_linkDisplays = false;
-    std::chrono::steady_clock::time_point m_lastRefreshTime{};
+    std::chrono::steady_clock::time_point m_lastErrorRefreshTime{};
 
     HitTestResult m_hovered{};
     HitTestResult m_pressed{};

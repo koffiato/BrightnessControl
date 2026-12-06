@@ -77,6 +77,29 @@ KeyTransition BrightnessKeyTracker::OnReport(std::uintptr_t deviceId, Brightness
     return UpdateActiveDirection(newDir);
 }
 
+HidInputBatchResult BrightnessKeyTracker::OnReports(
+    std::uintptr_t deviceId,
+    std::span<const BrightnessKeyState> states) {
+    HidInputBatchResult batch;
+    for (const BrightnessKeyState& state : states) {
+        const KeyTransition tr = OnReport(deviceId, state);
+        if (tr == KeyTransition::PressedUp) {
+            ++batch.stepCount;
+            batch.finalTransition = KeyTransition::PressedUp;
+        } else if (tr == KeyTransition::PressedDown) {
+            --batch.stepCount;
+            batch.finalTransition = KeyTransition::PressedDown;
+        } else if (tr == KeyTransition::Released) {
+            batch.finalTransition = KeyTransition::Released;
+        }
+    }
+    if (m_activeDir == BrightnessKeyDirection::None &&
+        batch.finalTransition != KeyTransition::Unchanged) {
+        batch.finalTransition = KeyTransition::Released;
+    }
+    return batch;
+}
+
 KeyTransition BrightnessKeyTracker::OnDeviceRemoved(std::uintptr_t deviceId) {
     if (m_deviceStates.erase(deviceId) == 0) {
         return KeyTransition::Unchanged;
@@ -158,15 +181,15 @@ const std::vector<std::byte>* HidBrightnessListener::GetOrLoadPreparsedData(HAND
     return &insertedIt->second;
 }
 
-KeyTransition HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
+HidInputBatchResult HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
     if (rawInput == nullptr) {
-        return KeyTransition::Unchanged;
+        return {};
     }
 
     UINT size = 0;
     if (::GetRawInputData(rawInput, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 ||
         size < sizeof(RAWINPUTHEADER)) {
-        return KeyTransition::Unchanged;
+        return {};
     }
 
     if (m_rawBuffer.size() < size) {
@@ -174,38 +197,40 @@ KeyTransition HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
     }
 
     UINT copied = size;
-    if (::GetRawInputData(rawInput, RID_INPUT, m_rawBuffer.data(), &copied, sizeof(RAWINPUTHEADER)) != copied) {
-        return KeyTransition::Unchanged;
+    const UINT actual = ::GetRawInputData(rawInput, RID_INPUT, m_rawBuffer.data(), &copied, sizeof(RAWINPUTHEADER));
+    if (actual == static_cast<UINT>(-1) || actual < sizeof(RAWINPUTHEADER)) {
+        return {};
     }
 
     const auto* raw = reinterpret_cast<const RAWINPUT*>(m_rawBuffer.data());
     if (raw->header.dwType != RIM_TYPEHID || raw->data.hid.dwCount == 0 || raw->data.hid.dwSizeHid == 0) {
-        return KeyTransition::Unchanged;
+        return {};
     }
 
     const std::size_t payloadOffset = offsetof(RAWINPUT, data.hid.bRawData);
     const std::size_t totalReportBytes =
         static_cast<std::size_t>(raw->data.hid.dwCount) * static_cast<std::size_t>(raw->data.hid.dwSizeHid);
-    if (copied < payloadOffset || (copied - payloadOffset) < totalReportBytes) {
-        return KeyTransition::Unchanged;
+    if (actual < payloadOffset || (actual - payloadOffset) < totalReportBytes) {
+        return {};
     }
 
     const auto* ppVec = GetOrLoadPreparsedData(raw->header.hDevice);
     if (ppVec == nullptr || ppVec->empty()) {
-        return KeyTransition::Unchanged;
+        return {};
     }
 
     auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(const_cast<std::byte*>(ppVec->data()));
     const ULONG maxUsages = ::HidP_MaxUsageListLength(HidP_Input, kHidUsagePageConsumer, preparsed);
     if (maxUsages == 0) {
-        return KeyTransition::Unchanged;
+        return {};
     }
 
     if (m_usageBuffer.size() < maxUsages) {
         m_usageBuffer.resize(maxUsages);
     }
 
-    KeyTransition result = KeyTransition::Unchanged;
+    m_batchBuffer.clear();
+    m_batchBuffer.reserve(raw->data.hid.dwCount);
     const auto deviceId = reinterpret_cast<std::uintptr_t>(raw->header.hDevice);
 
     for (DWORD i = 0; i < raw->data.hid.dwCount; ++i) {
@@ -226,18 +251,11 @@ KeyTransition HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
             continue;
         }
 
-        const BrightnessKeyState state = ParseConsumerBrightnessUsages(
-            std::span<const std::uint16_t>(m_usageBuffer.data(), usageCount));
-        const KeyTransition tr = m_tracker.OnReport(deviceId, state);
-
-        if (tr == KeyTransition::PressedUp || tr == KeyTransition::PressedDown) {
-            result = tr;
-        } else if (tr == KeyTransition::Released && result == KeyTransition::Unchanged) {
-            result = tr;
-        }
+        m_batchBuffer.push_back(ParseConsumerBrightnessUsages(
+            std::span<const std::uint16_t>(m_usageBuffer.data(), usageCount)));
     }
 
-    return result;
+    return m_tracker.OnReports(deviceId, m_batchBuffer);
 }
 
 KeyTransition HidBrightnessListener::HandleDeviceChange(WPARAM wParam, HANDLE hDevice) {

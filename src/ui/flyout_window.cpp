@@ -252,7 +252,6 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         m_monitors = std::move(updated);
         m_isLoading = false;
-        m_lastRefreshTime = std::chrono::steady_clock::now();
 
         if (!m_focusedMonitor || *m_focusedMonitor >= m_monitors.size() ||
             !m_monitors[*m_focusedMonitor].ddcSupported) {
@@ -268,9 +267,14 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
-    case WM_APP_BRIGHTNESS_RESULT:
-        // Future hook for surfacing transient hardware errors if desired.
+    case WM_APP_BRIGHTNESS_RESULT: {
+        const auto now = std::chrono::steady_clock::now();
+        if (m_worker && (now - m_lastErrorRefreshTime) >= std::chrono::seconds{2}) {
+            m_lastErrorRefreshTime = now;
+            m_worker->RequestRefresh();
+        }
         return 0;
+    }
 
     case WM_MOUSEMOVE:
         OnMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -315,12 +319,17 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_INPUT: {
-        const KeyTransition tr = m_hidListener.HandleRawInput(reinterpret_cast<HRAWINPUT>(lParam));
-        if (tr == KeyTransition::PressedUp || tr == KeyTransition::PressedDown) {
-            HandleHardwareBrightnessStep(tr == KeyTransition::PressedUp ? 5 : -5);
-            m_keyRepeatInitial = true;
-            ::SetTimer(m_hwnd, kKeyRepeatTimerId, kKeyRepeatInitialDelayMs, nullptr);
-        } else if (tr == KeyTransition::Released) {
+        const HidInputBatchResult batch = m_hidListener.HandleRawInput(reinterpret_cast<HRAWINPUT>(lParam));
+        if (batch.stepCount != 0) {
+            HandleHardwareBrightnessStep(batch.stepCount * 5);
+        }
+        if (m_hidListener.ActiveDirection() != BrightnessKeyDirection::None) {
+            if (batch.finalTransition == KeyTransition::PressedUp ||
+                batch.finalTransition == KeyTransition::PressedDown) {
+                m_keyRepeatInitial = true;
+                ::SetTimer(m_hwnd, kKeyRepeatTimerId, kKeyRepeatInitialDelayMs, nullptr);
+            }
+        } else {
             ::KillTimer(m_hwnd, kKeyRepeatTimerId);
             m_keyRepeatInitial = false;
         }

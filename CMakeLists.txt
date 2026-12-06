@@ -27,9 +27,14 @@ if(MSVC)
         /utf-8
         /Zc:__cplusplus
         /EHsc
+        /guard:cf
         /external:anglebrackets
         /external:W0
         $<$<CONFIG:Release>:/O2>
+    )
+    target_link_options(brightness_compile_options INTERFACE
+        /guard:cf
+        /CETCOMPAT
     )
 endif()
 

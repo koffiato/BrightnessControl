@@ -33,12 +33,18 @@ enum class KeyTransition {
     Released,
 };
 
+struct HidInputBatchResult {
+    int stepCount = 0;
+    KeyTransition finalTransition = KeyTransition::Unchanged;
+};
+
 [[nodiscard]] BrightnessKeyState ParseConsumerBrightnessUsages(
     std::span<const std::uint16_t> usages) noexcept;
 
 class BrightnessKeyTracker {
 public:
     KeyTransition OnReport(std::uintptr_t deviceId, BrightnessKeyState state);
+    HidInputBatchResult OnReports(std::uintptr_t deviceId, std::span<const BrightnessKeyState> states);
     KeyTransition OnDeviceRemoved(std::uintptr_t deviceId);
 
     [[nodiscard]] BrightnessKeyDirection ActiveDirection() const noexcept;
@@ -64,7 +70,7 @@ public:
     [[nodiscard]] bool Register(HWND hwnd);
     void Unregister() noexcept;
 
-    [[nodiscard]] KeyTransition HandleRawInput(HRAWINPUT rawInput);
+    [[nodiscard]] HidInputBatchResult HandleRawInput(HRAWINPUT rawInput);
     [[nodiscard]] KeyTransition HandleDeviceChange(WPARAM wParam, HANDLE hDevice);
     [[nodiscard]] BrightnessKeyDirection ActiveDirection() const noexcept;
 
@@ -76,6 +82,7 @@ private:
     BrightnessKeyTracker m_tracker;
     std::vector<std::byte> m_rawBuffer;
     std::vector<std::uint16_t> m_usageBuffer;
+    std::vector<BrightnessKeyState> m_batchBuffer;
     std::unordered_map<HANDLE, std::vector<std::byte>> m_preparsedCache;
 };
 

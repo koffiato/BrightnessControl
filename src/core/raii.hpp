@@ -85,10 +85,6 @@ inline void CloseRegKeyHandle(HKEY h) noexcept {
     ::RegCloseKey(h);
 }
 
-inline void ClosePhysicalMonitor(HANDLE h) noexcept {
-    ::DestroyPhysicalMonitor(h);
-}
-
 using UniqueHandle = UniqueResource<HANDLE, CloseKernelHandle>;
 using UniqueHIcon = UniqueResource<HICON, CloseIconHandle>;
 using UniqueHMenu = UniqueResource<HMENU, CloseMenuHandle>;

@@ -17,7 +17,9 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -192,7 +194,7 @@ public:
         int percent;
     };
 
-    std::vector<brightness::MonitorInfo> Enumerate() override {
+    std::vector<brightness::MonitorInfo> Enumerate(std::stop_token = {}) override {
         ++enumerateCalls;
         return {
             brightness::MonitorInfo{
@@ -214,13 +216,31 @@ public:
         };
     }
 
-    brightness::Result<void> SetBrightness(brightness::MonitorId id, int percent) override {
+    brightness::Result<void> SetBrightness(
+        brightness::MonitorId id,
+        int percent,
+        std::stop_token stopToken = {}) override {
+        if (writeWaitDuration.count() > 0) {
+            std::unique_lock waitLock(mutex);
+            std::condition_variable_any waitCv;
+            (void)waitCv.wait_for(waitLock, stopToken, writeWaitDuration, [&] {
+                return stopToken.stop_requested();
+            });
+            if (stopToken.stop_requested()) {
+                return std::unexpected(brightness::Error{ERROR_OPERATION_ABORTED, L"Cancelled"});
+            }
+        }
+        if (failWrites) {
+            return std::unexpected(brightness::Error{ERROR_GEN_FAILURE, L"Simulated I2C failure"});
+        }
         std::lock_guard lock(mutex);
         writes.push_back({id, percent});
         lastByMonitor[id] = percent;
         return {};
     }
 
+    bool failWrites = false;
+    std::chrono::milliseconds writeWaitDuration{0};
     std::atomic<int> enumerateCalls{0};
     std::mutex mutex;
     std::vector<WriteRecord> writes;
@@ -433,6 +453,26 @@ void TestHidBrightnessParsingAndTracking() {
 
     // Removing unknown device -> Unchanged
     EXPECT_EQ(tracker.OnDeviceRemoved(99), KeyTransition::Unchanged);
+
+    // Batched press+release in a single packet must not leave a phantom held direction
+    tracker.Reset();
+    {
+        const std::array<BrightnessKeyState, 2> pressAndRelease{{{true, false}, {false, false}}};
+        const auto batch = tracker.OnReports(1, pressAndRelease);
+        EXPECT_EQ(batch.stepCount, 1);
+        EXPECT_EQ(batch.finalTransition, KeyTransition::Released);
+        EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::None);
+    }
+
+    // Batched multi-tap in a single packet accumulates every step cleanly
+    {
+        const std::array<BrightnessKeyState, 4> twoTaps{
+            {{true, false}, {false, false}, {true, false}, {false, false}}};
+        const auto batch = tracker.OnReports(1, twoTaps);
+        EXPECT_EQ(batch.stepCount, 2);
+        EXPECT_EQ(batch.finalTransition, KeyTransition::Released);
+        EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::None);
+    }
 }
 
 void TestFlyoutAnimation() {
@@ -590,6 +630,64 @@ void TestTrayIconAnimationAndTooltip() {
     };
     EXPECT_EQ(ComputeTrayBrightnessPercent(twoDiff).value_or(-1), 60);
     EXPECT_EQ(FormatTrayTooltip(twoDiff), std::wstring{L"Dell: 40%\nLG: 80%"});
+
+    // Tooltip exceeding 127 chars falls back cleanly to averaged summary
+    const std::vector<brightness::MonitorInfo> longDiff{
+        {.id = 1, .name = L"Very Long Primary External Display Model Name Alpha One Two Three", .ddcSupported = true, .brightnessPercent = 40},
+        {.id = 2, .name = L"Very Long Secondary External Display Model Name Beta Four Five Six", .ddcSupported = true, .brightnessPercent = 80},
+    };
+    EXPECT_TRUE(FormatTrayTooltip(longDiff).size() <= 127);
+    EXPECT_EQ(FormatTrayTooltip(longDiff), std::wstring{L"Brightness: 60%"});
+}
+
+void TestMonitorWorkerErrorAndCancellation() {
+    // Error callback propagation
+    {
+        auto backend = std::make_unique<MockMonitorBackend>();
+        backend->failWrites = true;
+
+        std::mutex cbMutex;
+        std::condition_variable cbCv;
+        bool gotError = false;
+        std::uint32_t errorCode = 0;
+
+        brightness::WorkerCallbacks callbacks;
+        callbacks.onBrightnessApplied = [&](brightness::MonitorId, brightness::Result<void> res) {
+            if (!res) {
+                std::lock_guard lock(cbMutex);
+                gotError = true;
+                errorCode = res.error().code;
+                cbCv.notify_all();
+            }
+        };
+
+        brightness::MonitorWorker worker(std::move(backend), std::move(callbacks), std::chrono::milliseconds{5});
+        worker.SetBrightness(1, 45);
+
+        std::unique_lock lock(cbMutex);
+        EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return gotError; }));
+        EXPECT_EQ(errorCode, static_cast<std::uint32_t>(ERROR_GEN_FAILURE));
+    }
+
+    // Prompt Stop() cancellation during long backend wait
+    {
+        auto backend = std::make_unique<MockMonitorBackend>();
+        backend->writeWaitDuration = std::chrono::milliseconds{2000};
+        MockMonitorBackend* backendPtr = backend.get();
+
+        brightness::MonitorWorker worker(std::move(backend), {}, std::chrono::milliseconds{5});
+        worker.SetBrightness(1, 55);
+
+        // Give the worker thread a moment to enter SetBrightness
+        std::this_thread::sleep_for(std::chrono::milliseconds{30});
+        const auto stopStart = std::chrono::steady_clock::now();
+        worker.Stop();
+        const auto elapsed = std::chrono::steady_clock::now() - stopStart;
+
+        EXPECT_TRUE(elapsed < std::chrono::milliseconds{500});
+        std::lock_guard lock(backendPtr->mutex);
+        EXPECT_EQ(backendPtr->writes.size(), std::size_t{0});
+    }
 }
 
 } // namespace
@@ -605,6 +703,7 @@ int main() {
     TestHidBrightnessParsingAndTracking();
     TestFlyoutAnimation();
     TestTrayIconAnimationAndTooltip();
+    TestMonitorWorkerErrorAndCancellation();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";
