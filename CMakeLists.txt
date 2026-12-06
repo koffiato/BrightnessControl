@@ -84,3 +84,14 @@ target_link_libraries(BrightnessControl PRIVATE
     dwrite
     dcomp
 )
+
+include(CTest)
+if(BRIGHTNESS_BUILD_TESTS AND BUILD_TESTING)
+    add_executable(brightness_core_tests
+        tests/core_tests.cpp
+    )
+    target_link_libraries(brightness_core_tests PRIVATE
+        brightness_core
+    )
+    add_test(NAME brightness_core_tests COMMAND brightness_core_tests)
+endif()
