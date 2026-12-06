@@ -1,0 +1,96 @@
+#pragma once
+
+#include "core/monitor.hpp"
+#include "core/monitor_worker.hpp"
+#include "ui/d2d_renderer.hpp"
+#include "ui/layout.hpp"
+#include "ui/theme.hpp"
+#include "ui/tray_icon.hpp"
+
+#include <windows.h>
+
+#include <chrono>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace brightness::ui {
+
+class FlyoutWindow {
+public:
+    static constexpr wchar_t kWindowClassName[] = L"BrightnessControlFlyoutClass";
+    static constexpr wchar_t kShowMessageName[] = L"BrightnessControl.ShowFlyout";
+
+    explicit FlyoutWindow(std::unique_ptr<IMonitorBackend> backend);
+    ~FlyoutWindow();
+
+    FlyoutWindow(const FlyoutWindow&) = delete;
+    FlyoutWindow& operator=(const FlyoutWindow&) = delete;
+    FlyoutWindow(FlyoutWindow&&) = delete;
+    FlyoutWindow& operator=(FlyoutWindow&&) = delete;
+
+    [[nodiscard]] bool Create(HINSTANCE instance);
+    void ShowFlyout();
+    void HideFlyout();
+    void ToggleFlyout();
+
+private:
+    static constexpr UINT WM_APP_TRAY = WM_APP + 1;
+    static constexpr UINT WM_APP_MONITORS_READY = WM_APP + 2;
+    static constexpr UINT WM_APP_BRIGHTNESS_RESULT = WM_APP + 3;
+
+    static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+
+    void ApplyDwmAttributes();
+    void PositionAndResizeFlyout();
+    void UpdateLayout();
+    void Render();
+    void HandleTrayMessage(WPARAM wParam, LPARAM lParam);
+    void HandleContextMenu();
+
+    void OnMouseMove(int pxX, int pxY);
+    void OnLButtonDown(int pxX, int pxY);
+    void OnLButtonUp(int pxX, int pxY);
+    void OnMouseWheel(int screenX, int screenY, short wheelDelta);
+    void OnKeyDown(WPARAM vk);
+
+    void ApplyBrightnessToMonitor(std::size_t index, int percent);
+    void AdjustMonitorByDelta(std::size_t index, int delta);
+    [[nodiscard]] std::optional<std::size_t> FirstControllableMonitor() const noexcept;
+    [[nodiscard]] float ToDip(int px) const noexcept;
+    [[nodiscard]] int ToPx(float dip) const noexcept;
+
+    HWND m_hwnd = nullptr;
+    UINT m_dpi = 96;
+    UINT m_taskbarCreatedMsg = 0;
+    UINT m_showExistingMsg = 0;
+
+    ThemePalette m_theme;
+    FlyoutLayout m_layout;
+    TrayIcon m_trayIcon;
+    D2DRenderer m_renderer;
+
+    std::vector<MonitorInfo> m_monitors;
+    bool m_isLoading = true;
+    bool m_linkDisplays = false;
+    std::chrono::steady_clock::time_point m_lastRefreshTime{};
+
+    HitTestResult m_hovered{};
+    HitTestResult m_pressed{};
+    std::optional<std::size_t> m_draggingMonitor;
+    std::optional<std::size_t> m_focusedMonitor;
+    bool m_showKeyboardFocus = false;
+    bool m_trackingMouseLeave = false;
+    ULONGLONG m_lastDeactivateTick = 0;
+
+    std::mutex m_pendingMutex;
+    std::vector<MonitorInfo> m_pendingMonitors;
+    bool m_hasPendingMonitors = false;
+
+    std::unique_ptr<MonitorWorker> m_worker;
+};
+
+} // namespace brightness::ui
