@@ -83,7 +83,7 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
     const int pxH = ToPx(m_layout.height);
 
     m_hwnd = ::CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         kWindowClassName,
         L"BrightnessControl",
         WS_POPUP | WS_THICKFRAME,
@@ -100,15 +100,6 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
     }
 
     ApplyDwmAttributes();
-
-    if (auto initRes = m_renderer.Initialize(
-            m_hwnd,
-            static_cast<UINT>(pxW),
-            static_cast<UINT>(pxH),
-            static_cast<float>(m_dpi));
-        !initRes) {
-        return false;
-    }
 
     m_trayIcon.Add(m_hwnd, WM_APP_TRAY, m_dpi, m_theme.isDarkTaskbar);
     m_worker->RequestRefresh();
@@ -156,6 +147,38 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = ::BeginPaint(m_hwnd, &ps);
+        RECT rc{};
+        ::GetClientRect(m_hwnd, &rc);
+        const UINT pxW = static_cast<UINT>(std::max<LONG>(rc.right - rc.left, 1));
+        const UINT pxH = static_cast<UINT>(std::max<LONG>(rc.bottom - rc.top, 1));
+
+        UiRenderState state;
+        state.monitors = m_monitors;
+        state.layout = &m_layout;
+        state.theme = &m_theme;
+        state.isLoading = m_isLoading;
+        state.linkDisplays = m_linkDisplays;
+        state.hovered = m_hovered;
+        state.pressed = m_pressed;
+        state.draggingMonitor = m_draggingMonitor;
+        state.focusedMonitor = m_focusedMonitor;
+        state.showKeyboardFocus = m_showKeyboardFocus;
+
+        m_renderer.Paint(hdc, m_hwnd, pxW, pxH, static_cast<float>(m_dpi), state);
+        ::EndPaint(m_hwnd, &ps);
+        return 0;
+    }
+
+    case WM_THEMECHANGED:
+        m_renderer.ReleaseBuffers();
+        if (::IsWindowVisible(m_hwnd)) {
+            Render();
+        }
+        return 0;
 
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE) {
@@ -283,6 +306,7 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_worker->Stop();
             m_worker.reset();
         }
+        m_renderer.ReleaseBuffers();
         m_trayIcon.Remove();
         m_hwnd = nullptr;
         ::PostQuitMessage(0);
@@ -377,27 +401,15 @@ void FlyoutWindow::PositionAndResizeFlyout() {
     y = std::clamp(y, minY, maxY);
 
     ::SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, pxW, pxH, SWP_NOACTIVATE);
-    (void)m_renderer.Resize(static_cast<UINT>(pxW), static_cast<UINT>(pxH), static_cast<float>(m_dpi));
 }
 
 void FlyoutWindow::Render() {
-    if (m_hwnd == nullptr) {
+    if (m_hwnd == nullptr || !::IsWindowVisible(m_hwnd)) {
         return;
     }
 
-    UiRenderState state;
-    state.monitors = m_monitors;
-    state.layout = &m_layout;
-    state.theme = &m_theme;
-    state.isLoading = m_isLoading;
-    state.linkDisplays = m_linkDisplays;
-    state.hovered = m_hovered;
-    state.pressed = m_pressed;
-    state.draggingMonitor = m_draggingMonitor;
-    state.focusedMonitor = m_focusedMonitor;
-    state.showKeyboardFocus = m_showKeyboardFocus;
-
-    (void)m_renderer.Render(state);
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    ::UpdateWindow(m_hwnd);
 }
 
 void FlyoutWindow::ShowFlyout() {
@@ -420,9 +432,9 @@ void FlyoutWindow::ShowFlyout() {
     }
 
     PositionAndResizeFlyout();
-    Render();
-
     ::ShowWindow(m_hwnd, SW_SHOW);
+    ::InvalidateRect(m_hwnd, nullptr, FALSE);
+    ::UpdateWindow(m_hwnd);
     ::SetForegroundWindow(m_hwnd);
 }
 
@@ -439,6 +451,8 @@ void FlyoutWindow::HideFlyout() {
     m_pressed = {};
     m_showKeyboardFocus = false;
     ::ShowWindow(m_hwnd, SW_HIDE);
+    m_renderer.ReleaseBuffers();
+    ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
 }
 
 void FlyoutWindow::ToggleFlyout() {

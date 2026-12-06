@@ -2,7 +2,7 @@
 
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
-#include "ui/d2d_renderer.hpp"
+#include "ui/fluent_gdi_renderer.hpp"
 #include "ui/layout.hpp"
 #include "ui/theme.hpp"
 #include "ui/tray_icon.hpp"
@@ -71,7 +71,7 @@ private:
     ThemePalette m_theme;
     FlyoutLayout m_layout;
     TrayIcon m_trayIcon;
-    D2DRenderer m_renderer;
+    FluentGdiRenderer m_renderer;
 
     std::vector<MonitorInfo> m_monitors;
     bool m_isLoading = true;

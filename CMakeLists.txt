@@ -81,8 +81,8 @@ target_link_libraries(installer_engine PUBLIC
 
 add_executable(BrightnessControl WIN32
     src/main.cpp
-    src/ui/d2d_renderer.hpp
-    src/ui/d2d_renderer.cpp
+    src/ui/fluent_gdi_renderer.hpp
+    src/ui/fluent_gdi_renderer.cpp
     src/ui/tray_icon.hpp
     src/ui/tray_icon.cpp
     src/ui/flyout_window.hpp
@@ -100,12 +100,7 @@ target_link_libraries(BrightnessControl PRIVATE
     shell32
     shcore
     dwmapi
-    ole32
-    d3d11
-    dxgi
-    d2d1
-    dwrite
-    dcomp
+    uxtheme
 )
 
 file(GENERATE

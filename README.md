@@ -4,7 +4,7 @@ A lightweight, native Windows 11 system tray DDC/CI monitor brightness controlle
 
 ## Features
 
-- **Native Windows 11 Fluent Flyout**: Borderless acrylic backdrop (`DWMSBT_TRANSIENTWINDOW`), rounded corners (`DWMWCP_ROUND`), DirectComposition + Direct2D 1.3 + DirectWrite 3 rendering (`Segoe UI Variable Text` & `Segoe Fluent Icons`).
+- **Native Windows 11 Fluent Flyout**: Borderless acrylic backdrop (`DWMSBT_TRANSIENTWINDOW`), rounded corners (`DWMWCP_ROUND`), and an ultra-lightweight 32bpp premultiplied GDI + `DrawThemeTextEx` renderer (`Segoe UI Variable Text` & `Segoe Fluent Icons`) that keeps idle memory usage minimal.
 - **Live System Theme & Accent**: Automatically adapts to Windows 11 Light/Dark mode (`AppsUseLightTheme`, `SystemUsesLightTheme`) and the user's Fluent `AccentPalette`, including dark-mode tray context menus and a dynamically rendered Per-Monitor DPI V2 monochrome sun tray icon.
 - **DDC/CI Hardware Control**: Enumerates displays via `EnumDisplayMonitors`, resolves EDID friendly names with `QueryDisplayConfig`, and controls brightness via DXVA2 (`GetMonitorBrightness`/`SetMonitorBrightness`) with automatic low-level VCP `0x10` fallback.
 - **Smooth Async Worker**: Dedicated `std::jthread` worker owns physical monitor handles and coalesces/throttles rapid slider drags (~40 ms) so I2C communication stays responsive without flooding monitors.
@@ -66,6 +66,6 @@ Supported CLI flags for `BrightnessControlSetup.exe` (and `Uninstall.exe`):
 ## Architecture
 
 - `src/core/`: Pure C++23 core (`error`, `raii`, `brightness_math`, `monitor`, `ddc_backend`, `monitor_worker`, `autostart`) packaged into `brightness_core`.
-- `src/ui/`: Windows 11 theme palette (`theme`), DPI-independent layout/hit-testing (`layout`), DirectComposition + Direct2D renderer (`d2d_renderer`), supersampled tray icon (`tray_icon`), and acrylic flyout window (`flyout_window`).
+- `src/ui/`: Windows 11 theme palette (`theme`), DPI-independent layout/hit-testing (`layout`), lightweight 32bpp GDI + `DrawThemeTextEx` renderer (`fluent_gdi_renderer`), supersampled tray icon (`tray_icon`), and acrylic flyout window (`flyout_window`).
 - `src/installer/`: Self-extracting install/uninstall engine (`installer_engine`), Windows 11 Mica setup window (`installer_window`), and embedded `RCDATA` payload build (`BrightnessControlSetup`).
 - `tests/`: Zero-dependency CTest suites (`brightness_core_tests`, `installer_tests`).
