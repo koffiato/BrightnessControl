@@ -1,4 +1,5 @@
 #include "core/brightness_math.hpp"
+#include "core/hid_brightness.hpp"
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
 #include "core/raii.hpp"
@@ -373,6 +374,66 @@ void TestPhysicalMonitorZeroHandle() {
     EXPECT_TRUE(!moved);
 }
 
+void TestHidBrightnessParsingAndTracking() {
+    using namespace brightness;
+
+    {
+        const std::array<std::uint16_t, 0> empty{};
+        const auto s = ParseConsumerBrightnessUsages(empty);
+        EXPECT_TRUE(!s.upPressed && !s.downPressed);
+    }
+    {
+        const std::array<std::uint16_t, 2> unrelated{0x00E9, 0x00EA}; // Volume Up / Down
+        const auto s = ParseConsumerBrightnessUsages(unrelated);
+        EXPECT_TRUE(!s.upPressed && !s.downPressed);
+    }
+    {
+        const std::array<std::uint16_t, 2> inc{0x00E9, kHidUsageDisplayBrightnessInc};
+        const auto s = ParseConsumerBrightnessUsages(inc);
+        EXPECT_TRUE(s.upPressed && !s.downPressed);
+    }
+    {
+        const std::array<std::uint16_t, 1> dec{kHidUsageDisplayBrightnessDec};
+        const auto s = ParseConsumerBrightnessUsages(dec);
+        EXPECT_TRUE(!s.upPressed && s.downPressed);
+    }
+    {
+        const std::array<std::uint16_t, 2> both{kHidUsageDisplayBrightnessInc, kHidUsageDisplayBrightnessDec};
+        const auto s = ParseConsumerBrightnessUsages(both);
+        EXPECT_TRUE(s.upPressed && s.downPressed);
+    }
+
+    BrightnessKeyTracker tracker;
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::None);
+
+    // Press Up on device 1
+    EXPECT_EQ(tracker.OnReport(1, {true, false}), KeyTransition::PressedUp);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::Up);
+
+    // Duplicate hold report -> Unchanged
+    EXPECT_EQ(tracker.OnReport(1, {true, false}), KeyTransition::Unchanged);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::Up);
+
+    // Switch to Down on device 1
+    EXPECT_EQ(tracker.OnReport(1, {false, true}), KeyTransition::PressedDown);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::Down);
+
+    // Hold Up on device 2 while device 1 still holds Down -> switches to Up
+    EXPECT_EQ(tracker.OnReport(2, {true, false}), KeyTransition::PressedUp);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::Up);
+
+    // Release device 2 -> falls back to device 1 (Down)
+    EXPECT_EQ(tracker.OnReport(2, {false, false}), KeyTransition::PressedDown);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::Down);
+
+    // Disconnect device 1 while held -> Released
+    EXPECT_EQ(tracker.OnDeviceRemoved(1), KeyTransition::Released);
+    EXPECT_EQ(tracker.ActiveDirection(), BrightnessKeyDirection::None);
+
+    // Removing unknown device -> Unchanged
+    EXPECT_EQ(tracker.OnDeviceRemoved(99), KeyTransition::Unchanged);
+}
+
 } // namespace
 
 int main() {
@@ -383,6 +444,7 @@ int main() {
     TestMonitorWorkerCoalescing();
     TestMonitorWorkerRefreshThenWrite();
     TestPhysicalMonitorZeroHandle();
+    TestHidBrightnessParsingAndTracking();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";

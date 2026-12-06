@@ -45,6 +45,8 @@ add_library(brightness_core STATIC
     src/core/monitor_worker.cpp
     src/core/autostart.hpp
     src/core/autostart.cpp
+    src/core/hid_brightness.hpp
+    src/core/hid_brightness.cpp
     src/ui/theme.hpp
     src/ui/theme.cpp
     src/ui/layout.hpp
@@ -58,6 +60,7 @@ target_link_libraries(brightness_core PUBLIC
     dxva2
     user32
     advapi32
+    hid
 )
 
 add_library(installer_engine STATIC
