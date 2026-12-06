@@ -101,6 +101,7 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
 
     ApplyDwmAttributes();
 
+    (void)m_hidListener.Register(m_hwnd);
     m_trayIcon.Add(m_hwnd, WM_APP_TRAY, m_dpi, m_theme.isDarkTaskbar);
     m_worker->RequestRefresh();
     return true;
@@ -256,6 +257,9 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!m_draggingMonitor) {
             m_hovered = {};
             Render();
+            if (m_osdMode && ::IsWindowVisible(m_hwnd)) {
+                ::SetTimer(m_hwnd, kOsdHideTimerId, kOsdAutoHideMs, nullptr);
+            }
         }
         return 0;
 
@@ -274,6 +278,52 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN:
         OnKeyDown(wParam);
         return 0;
+
+    case WM_INPUT: {
+        const KeyTransition tr = m_hidListener.HandleRawInput(reinterpret_cast<HRAWINPUT>(lParam));
+        if (tr == KeyTransition::PressedUp || tr == KeyTransition::PressedDown) {
+            HandleHardwareBrightnessStep(tr == KeyTransition::PressedUp ? 5 : -5);
+            m_keyRepeatInitial = true;
+            ::SetTimer(m_hwnd, kKeyRepeatTimerId, kKeyRepeatInitialDelayMs, nullptr);
+        } else if (tr == KeyTransition::Released) {
+            ::KillTimer(m_hwnd, kKeyRepeatTimerId);
+            m_keyRepeatInitial = false;
+        }
+        return 0;
+    }
+
+    case WM_INPUT_DEVICE_CHANGE:
+        if (m_hidListener.HandleDeviceChange(wParam, reinterpret_cast<HANDLE>(lParam)) == KeyTransition::Released) {
+            ::KillTimer(m_hwnd, kKeyRepeatTimerId);
+            m_keyRepeatInitial = false;
+        }
+        return 0;
+
+    case WM_TIMER:
+        if (wParam == kKeyRepeatTimerId) {
+            if (m_keyRepeatInitial) {
+                m_keyRepeatInitial = false;
+                ::SetTimer(m_hwnd, kKeyRepeatTimerId, kKeyRepeatIntervalMs, nullptr);
+            }
+            const auto dir = m_hidListener.ActiveDirection();
+            if (dir == BrightnessKeyDirection::Up) {
+                HandleHardwareBrightnessStep(5);
+            } else if (dir == BrightnessKeyDirection::Down) {
+                HandleHardwareBrightnessStep(-5);
+            } else {
+                ::KillTimer(m_hwnd, kKeyRepeatTimerId);
+                m_keyRepeatInitial = false;
+            }
+            return 0;
+        }
+        if (wParam == kOsdHideTimerId) {
+            ::KillTimer(m_hwnd, kOsdHideTimerId);
+            if (m_osdMode && !m_draggingMonitor && m_hovered.kind == HitTargetKind::None) {
+                HideFlyout();
+            }
+            return 0;
+        }
+        break;
 
     case WM_SETTINGCHANGE:
         m_theme = LoadSystemTheme();
@@ -308,6 +358,9 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return TRUE;
 
     case WM_DESTROY:
+        ::KillTimer(m_hwnd, kKeyRepeatTimerId);
+        ::KillTimer(m_hwnd, kOsdHideTimerId);
+        m_hidListener.Unregister();
         if (m_worker) {
             m_worker->Stop();
             m_worker.reset();
@@ -423,6 +476,8 @@ void FlyoutWindow::ShowFlyout() {
         return;
     }
 
+    m_osdMode = false;
+    ::KillTimer(m_hwnd, kOsdHideTimerId);
     m_theme = LoadSystemTheme();
     ApplyDwmAttributes();
     m_showKeyboardFocus = false;
@@ -444,11 +499,37 @@ void FlyoutWindow::ShowFlyout() {
     ::SetForegroundWindow(m_hwnd);
 }
 
+void FlyoutWindow::ShowFlyoutOsd() {
+    if (m_hwnd == nullptr) {
+        return;
+    }
+
+    if (!::IsWindowVisible(m_hwnd)) {
+        m_theme = LoadSystemTheme();
+        ApplyDwmAttributes();
+        m_showKeyboardFocus = false;
+        m_osdMode = true;
+
+        PositionAndResizeFlyout();
+        ::ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+        ::InvalidateRect(m_hwnd, nullptr, FALSE);
+        ::UpdateWindow(m_hwnd);
+    } else {
+        Render();
+    }
+
+    if (m_osdMode) {
+        ::SetTimer(m_hwnd, kOsdHideTimerId, kOsdAutoHideMs, nullptr);
+    }
+}
+
 void FlyoutWindow::HideFlyout() {
     if (m_hwnd == nullptr) {
         return;
     }
 
+    m_osdMode = false;
+    ::KillTimer(m_hwnd, kOsdHideTimerId);
     if (m_draggingMonitor) {
         ::ReleaseCapture();
         m_draggingMonitor.reset();
@@ -546,11 +627,24 @@ void FlyoutWindow::OnMouseMove(int pxX, int pxY) {
     const HitTestResult hit = HitTestLayout(m_layout, dipX, dipY);
     if (hit != m_hovered) {
         m_hovered = hit;
+        if (m_osdMode) {
+            if (m_hovered.kind != HitTargetKind::None) {
+                ::KillTimer(m_hwnd, kOsdHideTimerId);
+            } else {
+                ::SetTimer(m_hwnd, kOsdHideTimerId, kOsdAutoHideMs, nullptr);
+            }
+        }
         Render();
     }
 }
 
 void FlyoutWindow::OnLButtonDown(int pxX, int pxY) {
+    if (m_osdMode) {
+        m_osdMode = false;
+        ::KillTimer(m_hwnd, kOsdHideTimerId);
+        ::SetForegroundWindow(m_hwnd);
+    }
+
     const float dipX = ToDip(pxX);
     const float dipY = ToDip(pxY);
 
@@ -754,6 +848,40 @@ void FlyoutWindow::AdjustMonitorByDelta(std::size_t index, int delta) {
     }
     const int target = math::StepPercent(m_monitors[index].brightnessPercent, delta);
     ApplyBrightnessToMonitor(index, target);
+}
+
+void FlyoutWindow::HandleHardwareBrightnessStep(int delta) {
+    const std::optional<std::size_t> firstCtrl = FirstControllableMonitor();
+    if (!firstCtrl) {
+        if (!m_isLoading && m_worker) {
+            m_worker->RequestRefresh();
+        }
+        ShowFlyoutOsd();
+        return;
+    }
+
+    if (::IsWindowVisible(m_hwnd) && !m_osdMode && m_showKeyboardFocus &&
+        m_focusedMonitor && *m_focusedMonitor < m_monitors.size() &&
+        m_monitors[*m_focusedMonitor].ddcSupported) {
+        AdjustMonitorByDelta(*m_focusedMonitor, delta);
+    } else if (m_linkDisplays) {
+        AdjustMonitorByDelta(*firstCtrl, delta);
+    } else {
+        for (auto& mon : m_monitors) {
+            if (!mon.ddcSupported) {
+                continue;
+            }
+            const int target = math::StepPercent(mon.brightnessPercent, delta);
+            if (mon.brightnessPercent != target) {
+                mon.brightnessPercent = target;
+                if (m_worker) {
+                    m_worker->SetBrightness(mon.id, target);
+                }
+            }
+        }
+    }
+
+    ShowFlyoutOsd();
 }
 
 std::optional<std::size_t> FlyoutWindow::FirstControllableMonitor() const noexcept {

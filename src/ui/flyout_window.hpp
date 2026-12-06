@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/hid_brightness.hpp"
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
 #include "ui/fluent_gdi_renderer.hpp"
@@ -40,6 +41,11 @@ private:
     static constexpr UINT WM_APP_TRAY = WM_APP + 1;
     static constexpr UINT WM_APP_MONITORS_READY = WM_APP + 2;
     static constexpr UINT WM_APP_BRIGHTNESS_RESULT = WM_APP + 3;
+    static constexpr UINT_PTR kKeyRepeatTimerId = 1;
+    static constexpr UINT_PTR kOsdHideTimerId = 2;
+    static constexpr UINT kKeyRepeatInitialDelayMs = 400;
+    static constexpr UINT kKeyRepeatIntervalMs = 90;
+    static constexpr UINT kOsdAutoHideMs = 2000;
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -59,6 +65,8 @@ private:
 
     void ApplyBrightnessToMonitor(std::size_t index, int percent);
     void AdjustMonitorByDelta(std::size_t index, int delta);
+    void HandleHardwareBrightnessStep(int delta);
+    void ShowFlyoutOsd();
     [[nodiscard]] std::optional<std::size_t> FirstControllableMonitor() const noexcept;
     [[nodiscard]] float ToDip(int px) const noexcept;
     [[nodiscard]] int ToPx(float dip) const noexcept;
@@ -84,7 +92,11 @@ private:
     std::optional<std::size_t> m_focusedMonitor;
     bool m_showKeyboardFocus = false;
     bool m_trackingMouseLeave = false;
+    bool m_osdMode = false;
+    bool m_keyRepeatInitial = false;
     ULONGLONG m_lastDeactivateTick = 0;
+
+    HidBrightnessListener m_hidListener;
 
     std::mutex m_pendingMutex;
     std::vector<MonitorInfo> m_pendingMonitors;
