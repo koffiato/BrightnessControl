@@ -90,6 +90,7 @@ private:
     void ApplyDwmAttributes();
     void ComputeLayout();
     [[nodiscard]] Result<void> InitializeGraphics(UINT pixelWidth, UINT pixelHeight);
+    [[nodiscard]] bool HasTextFormats() const noexcept;
     [[nodiscard]] Result<void> CreateTextFormats();
     [[nodiscard]] Result<void> CreateDeviceResources();
     [[nodiscard]] Result<void> CreateTargetBitmap();
@@ -115,6 +116,8 @@ private:
     bool m_isUpgrade = false;
 
     HWND m_hwnd = nullptr;
+    bool m_graphicsInitialized = false;
+    bool m_shouldQuitOnDestroy = false;
     UINT m_dpi = 96;
     ui::ThemePalette m_theme;
     Layout m_layout;

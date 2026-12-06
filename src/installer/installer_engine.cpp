@@ -76,13 +76,17 @@ using UniqueCoTaskWStr = std::unique_ptr<wchar_t, CoTaskMemDeleter>;
 }
 
 [[nodiscard]] bool PathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
-    std::error_code ec;
-    if (std::filesystem::exists(a, ec) && std::filesystem::exists(b, ec)) {
-        if (std::filesystem::equivalent(a, b, ec)) {
-            return true;
+    try {
+        std::error_code ec;
+        if (std::filesystem::exists(a, ec) && std::filesystem::exists(b, ec)) {
+            if (std::filesystem::equivalent(a, b, ec)) {
+                return true;
+            }
         }
+        return EqualsIgnoreCase(a.lexically_normal().native(), b.lexically_normal().native());
+    } catch (...) {
+        return false;
     }
-    return EqualsIgnoreCase(a.lexically_normal().native(), b.lexically_normal().native());
 }
 
 [[nodiscard]] bool IsPathInsideDir(const std::filesystem::path& filePath, const std::filesystem::path& dirPath) noexcept {
@@ -289,7 +293,8 @@ std::filesystem::path DefaultInstallDir() {
         }
     }
     if (localAppData.empty()) {
-        localAppData = std::filesystem::temp_directory_path();
+        std::error_code ec;
+        localAppData = std::filesystem::temp_directory_path(ec);
     }
     return localAppData / L"Programs" / kAppDisplayName;
 }
