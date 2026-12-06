@@ -30,6 +30,10 @@ namespace {
     }
 
     auto parsed = brightness::installer::ParseInstallerArgs(argViews, exeName);
+    if (parsed.uninstallMode && !parsed.customInstallDir &&
+        ::_wcsicmp(exeName.c_str(), L"Uninstall.exe") == 0 && exePath.has_parent_path()) {
+        parsed.customInstallDir = exePath.parent_path();
+    }
     ::LocalFree(argv);
     return parsed;
 }
@@ -57,6 +61,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);
+    }
+
+    if (window.ShouldSelfDeleteOnExit()) {
+        brightness::installer::ScheduleSelfDeleteIfNeeded(window.InstallDir());
     }
 
     return static_cast<int>(msg.wParam);

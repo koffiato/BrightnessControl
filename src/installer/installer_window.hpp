@@ -35,6 +35,12 @@ public:
     InstallerWindow& operator=(InstallerWindow&&) = delete;
 
     [[nodiscard]] bool CreateAndShow(HINSTANCE instance);
+    [[nodiscard]] bool ShouldSelfDeleteOnExit() const noexcept {
+        return m_args.uninstallMode && m_state == UiState::Succeeded;
+    }
+    [[nodiscard]] const std::filesystem::path& InstallDir() const noexcept {
+        return m_installDir;
+    }
 
 private:
     static constexpr UINT WM_APP_PROGRESS = WM_APP + 10;

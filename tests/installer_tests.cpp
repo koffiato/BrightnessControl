@@ -123,12 +123,39 @@ void TestWritePayloadAndShortcut() {
     std::filesystem::remove_all(tempDir, ec);
 }
 
+void TestFormatUninstallCommandAndResolveDir() {
+    using namespace brightness::installer;
+
+    const std::filesystem::path exe(L"C:\\Temp\\App & Tools\\Uninstall.exe");
+    const std::filesystem::path dirWithSlash(L"C:\\Temp\\App & Tools\\");
+
+    EXPECT_EQ(
+        FormatUninstallCommand(exe, dirWithSlash, false),
+        std::wstring{L"\"C:\\Temp\\App & Tools\\Uninstall.exe\" --uninstall --dir \"C:\\Temp\\App & Tools\""});
+    EXPECT_EQ(
+        FormatUninstallCommand(exe, dirWithSlash, true),
+        std::wstring{L"\"C:\\Temp\\App & Tools\\Uninstall.exe\" --uninstall --silent --dir \"C:\\Temp\\App & Tools\""});
+
+    const std::filesystem::path rootDir(L"D:\\");
+    EXPECT_EQ(
+        FormatUninstallCommand(std::filesystem::path(L"D:\\Uninstall.exe"), rootDir, false),
+        std::wstring{L"\"D:\\Uninstall.exe\" --uninstall --dir \"D:\\\""});
+
+    InstallerArgs defaultArgs;
+    EXPECT_EQ(ResolveInstallDir(defaultArgs), DefaultInstallDir());
+
+    InstallerArgs customArgs;
+    customArgs.customInstallDir = std::filesystem::path(L"C:\\Custom\\Brightness");
+    EXPECT_EQ(ResolveInstallDir(customArgs), std::filesystem::path(L"C:\\Custom\\Brightness"));
+}
+
 } // namespace
 
 int main() {
     std::cout << "Running BrightnessControl installer tests...\n";
     TestParseInstallerArgs();
     TestWritePayloadAndShortcut();
+    TestFormatUninstallCommandAndResolveDir();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";

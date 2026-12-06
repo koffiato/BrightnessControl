@@ -37,6 +37,10 @@ using ProgressCallback = std::function<void(const InstallProgress&)>;
 [[nodiscard]] std::filesystem::path DefaultInstallDir();
 [[nodiscard]] std::filesystem::path ResolveInstallDir(const InstallerArgs& args);
 [[nodiscard]] bool IsAlreadyInstalled(const std::filesystem::path& installDir);
+[[nodiscard]] std::wstring FormatUninstallCommand(
+    const std::filesystem::path& uninstallExe,
+    const std::filesystem::path& installDir,
+    bool silent);
 
 [[nodiscard]] Result<std::span<const std::byte>> ExtractEmbeddedPayload();
 [[nodiscard]] Result<void> WritePayloadToFile(
@@ -49,6 +53,7 @@ using ProgressCallback = std::function<void(const InstallProgress&)>;
     std::wstring_view description);
 
 void StopRunningAppInstance();
+void ScheduleSelfDeleteIfNeeded(const std::filesystem::path& installDir) noexcept;
 
 [[nodiscard]] Result<std::filesystem::path> RunInstall(
     const InstallerArgs& opts,
@@ -56,6 +61,7 @@ void StopRunningAppInstance();
 
 [[nodiscard]] Result<void> RunUninstall(
     const InstallerArgs& opts,
-    const ProgressCallback& onProgress = {});
+    const ProgressCallback& onProgress = {},
+    bool deferSelfDelete = false);
 
 } // namespace brightness::installer

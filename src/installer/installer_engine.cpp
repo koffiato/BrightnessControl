@@ -130,6 +130,16 @@ void ReportProgress(const ProgressCallback& cb, int percent, std::wstring_view s
     return {};
 }
 
+[[nodiscard]] std::wstring StripTrailingSeparators(std::wstring path) {
+    while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/')) {
+        if (path.size() == 3 && path[1] == L':') {
+            break;
+        }
+        path.pop_back();
+    }
+    return path;
+}
+
 [[nodiscard]] Result<void> RegisterUninstallEntry(
     const std::filesystem::path& installDir,
     const std::filesystem::path& appExe,
@@ -150,15 +160,16 @@ void ReportProgress(const ProgressCallback& cb, int percent, std::wstring_view s
         return std::unexpected(FromWin32(static_cast<DWORD>(st), L"Failed to create Uninstall registry key"));
     }
 
+    const std::wstring cleanDir = StripTrailingSeparators(installDir.native());
     const std::wstring iconSpec = std::format(L"{},0", appExe.native());
-    const std::wstring uninstallCmd = std::format(L"\"{}\" --uninstall", uninstallExe.native());
-    const std::wstring quietCmd = std::format(L"\"{}\" --uninstall --silent", uninstallExe.native());
+    const std::wstring uninstallCmd = FormatUninstallCommand(uninstallExe, installDir, false);
+    const std::wstring quietCmd = FormatUninstallCommand(uninstallExe, installDir, true);
 
     if (auto r = WriteRegString(key.Get(), L"DisplayName", kAppDisplayName); !r) { return r; }
     if (auto r = WriteRegString(key.Get(), L"DisplayVersion", kAppVersion); !r) { return r; }
     if (auto r = WriteRegString(key.Get(), L"Publisher", kAppDisplayName); !r) { return r; }
     if (auto r = WriteRegString(key.Get(), L"DisplayIcon", iconSpec); !r) { return r; }
-    if (auto r = WriteRegString(key.Get(), L"InstallLocation", installDir.native()); !r) { return r; }
+    if (auto r = WriteRegString(key.Get(), L"InstallLocation", cleanDir); !r) { return r; }
     if (auto r = WriteRegString(key.Get(), L"UninstallString", uninstallCmd); !r) { return r; }
     if (auto r = WriteRegString(key.Get(), L"QuietUninstallString", quietCmd); !r) { return r; }
     if (auto r = WriteRegDword(key.Get(), L"NoModify", 1); !r) { return r; }
@@ -178,17 +189,31 @@ void RemoveShortcutIfExists(const KNOWNFOLDERID& folderId, std::wstring_view lnk
 }
 
 void ScheduleSelfDelete(const std::filesystem::path& selfExe, const std::filesystem::path& installDir) noexcept {
-    std::vector<wchar_t> cmdExe(MAX_PATH);
-    const DWORD len = ::GetEnvironmentVariableW(L"ComSpec", cmdExe.data(), static_cast<DWORD>(cmdExe.size()));
-    std::wstring shell = (len > 0 && len < cmdExe.size())
-                             ? std::wstring(cmdExe.data(), len)
-                             : std::wstring(L"cmd.exe");
+    std::vector<wchar_t> sysBuf(MAX_PATH);
+    for (;;) {
+        const UINT len = ::GetSystemDirectoryW(sysBuf.data(), static_cast<UINT>(sysBuf.size()));
+        if (len == 0) {
+            return;
+        }
+        if (len < sysBuf.size()) {
+            sysBuf.resize(len);
+            break;
+        }
+        sysBuf.resize(len);
+    }
 
-    std::wstring cmdLine = std::format(
-        L"\"{}\" /c ping -n 2 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"",
-        shell,
-        selfExe.native(),
-        installDir.native());
+    const std::filesystem::path systemDir(std::wstring_view(sysBuf.data(), sysBuf.size()));
+    const std::filesystem::path cmdPath = systemDir / L"cmd.exe";
+    const std::wstring cleanInstallDir = StripTrailingSeparators(installDir.native());
+
+    ::SetEnvironmentVariableW(L"BC_SELF_EXE", selfExe.c_str());
+    ::SetEnvironmentVariableW(L"BC_INSTALL_DIR", cleanInstallDir.c_str());
+
+    std::wstring cmdLine =
+        L"cmd.exe /d /v:on /c \"for /l %i in (1,1,20) do "
+        L"(del /f /q \"!BC_SELF_EXE!\" >nul 2>&1 & "
+        L"if not exist \"!BC_SELF_EXE!\" (rmdir \"!BC_INSTALL_DIR!\" >nul 2>&1 & exit /b 0) & "
+        L"ping -n 2 127.0.0.1 >nul)\"";
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -197,19 +222,22 @@ void ScheduleSelfDelete(const std::filesystem::path& selfExe, const std::filesys
 
     PROCESS_INFORMATION pi{};
     if (::CreateProcessW(
-            nullptr,
+            cmdPath.c_str(),
             cmdLine.data(),
             nullptr,
             nullptr,
             FALSE,
-            CREATE_NO_WINDOW | DETACHED_PROCESS,
+            CREATE_NO_WINDOW,
             nullptr,
-            nullptr,
+            systemDir.c_str(),
             &si,
             &pi)) {
         ::CloseHandle(pi.hThread);
         ::CloseHandle(pi.hProcess);
     }
+
+    ::SetEnvironmentVariableW(L"BC_SELF_EXE", nullptr);
+    ::SetEnvironmentVariableW(L"BC_INSTALL_DIR", nullptr);
 }
 
 } // namespace
@@ -276,6 +304,17 @@ std::filesystem::path ResolveInstallDir(const InstallerArgs& args) {
 bool IsAlreadyInstalled(const std::filesystem::path& installDir) {
     std::error_code ec;
     return std::filesystem::exists(installDir / kAppExeName, ec);
+}
+
+std::wstring FormatUninstallCommand(
+    const std::filesystem::path& uninstallExe,
+    const std::filesystem::path& installDir,
+    bool silent) {
+    const std::wstring cleanDir = StripTrailingSeparators(installDir.native());
+    if (silent) {
+        return std::format(L"\"{}\" --uninstall --silent --dir \"{}\"", uninstallExe.native(), cleanDir);
+    }
+    return std::format(L"\"{}\" --uninstall --dir \"{}\"", uninstallExe.native(), cleanDir);
 }
 
 Result<std::span<const std::byte>> ExtractEmbeddedPayload() {
@@ -424,7 +463,14 @@ void StopRunningAppInstance() {
 
     ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
     if (processHandle) {
-        ::WaitForSingleObject(processHandle.Get(), 3000);
+        ::WaitForSingleObject(processHandle.Get(), 5000);
+    }
+}
+
+void ScheduleSelfDeleteIfNeeded(const std::filesystem::path& installDir) noexcept {
+    const std::filesystem::path currentExe = GetCurrentModulePath();
+    if (!currentExe.empty() && IsPathInsideDir(currentExe, installDir)) {
+        ScheduleSelfDelete(currentExe, installDir);
     }
 }
 
@@ -452,8 +498,19 @@ Result<std::filesystem::path> RunInstall(
     ReportProgress(onProgress, 65, L"Creating uninstaller...");
     const std::filesystem::path currentExe = GetCurrentModulePath();
     if (!currentExe.empty() && !PathsEqual(currentExe, uninstallExe)) {
-        if (!::CopyFileW(currentExe.c_str(), uninstallExe.c_str(), FALSE)) {
+        std::filesystem::path tmpUninstall = uninstallExe;
+        tmpUninstall += L".tmp";
+        if (!::CopyFileW(currentExe.c_str(), tmpUninstall.c_str(), FALSE)) {
             return std::unexpected(FromWin32(::GetLastError(), L"Failed to copy uninstaller"));
+        }
+        if (!::MoveFileExW(
+                tmpUninstall.c_str(),
+                uninstallExe.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const DWORD err = ::GetLastError();
+            std::error_code rmEc;
+            std::filesystem::remove(tmpUninstall, rmEc);
+            return std::unexpected(FromWin32(err, L"Failed to finalize uninstaller"));
         }
     }
 
@@ -515,7 +572,8 @@ Result<std::filesystem::path> RunInstall(
 
 Result<void> RunUninstall(
     const InstallerArgs& opts,
-    const ProgressCallback& onProgress) {
+    const ProgressCallback& onProgress,
+    bool deferSelfDelete) {
     const std::filesystem::path installDir = ResolveInstallDir(opts);
     const std::filesystem::path appExe = installDir / kAppExeName;
     const std::filesystem::path uninstallExe = installDir / kUninstallerExeName;
@@ -548,7 +606,9 @@ Result<void> RunUninstall(
 
     const std::filesystem::path currentExe = GetCurrentModulePath();
     if (!currentExe.empty() && IsPathInsideDir(currentExe, installDir)) {
-        ScheduleSelfDelete(currentExe, installDir);
+        if (!deferSelfDelete) {
+            ScheduleSelfDelete(currentExe, installDir);
+        }
     } else {
         std::filesystem::remove(uninstallExe, ec);
         std::filesystem::remove(installDir, ec);

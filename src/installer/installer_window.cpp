@@ -1001,7 +1001,7 @@ void InstallerWindow::StartOperation() {
 
         Result<void> opResult;
         if (argsCopy.uninstallMode) {
-            opResult = RunUninstall(argsCopy, progressCb);
+            opResult = RunUninstall(argsCopy, progressCb, /*deferSelfDelete=*/true);
         } else {
             auto installRes = RunInstall(argsCopy, progressCb);
             if (!installRes) {
