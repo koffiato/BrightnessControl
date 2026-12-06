@@ -86,7 +86,7 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         kWindowClassName,
         L"BrightnessControl",
-        WS_POPUP | WS_THICKFRAME,
+        WS_POPUP | WS_CAPTION | WS_THICKFRAME,
         0,
         0,
         pxW,
