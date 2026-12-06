@@ -108,6 +108,42 @@ target_link_libraries(BrightnessControl PRIVATE
     dcomp
 )
 
+file(GENERATE
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer_gen/$<CONFIG>/installer_payload.rc"
+    CONTENT "IDR_APP_PAYLOAD RCDATA \"$<TARGET_FILE:BrightnessControl>\"\n"
+)
+
+add_executable(BrightnessControlSetup WIN32
+    src/installer/main.cpp
+    src/installer/installer_window.hpp
+    src/installer/installer_window.cpp
+    res/app.manifest
+    res/installer.rc
+)
+add_dependencies(BrightnessControlSetup BrightnessControl)
+set_source_files_properties(res/installer.rc PROPERTIES
+    OBJECT_DEPENDS "$<TARGET_FILE:BrightnessControl>"
+)
+target_include_directories(BrightnessControlSetup PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/res"
+    "${CMAKE_CURRENT_BINARY_DIR}/installer_gen/$<CONFIG>"
+)
+target_link_libraries(BrightnessControlSetup PRIVATE
+    installer_engine
+    brightness_core
+    user32
+    gdi32
+    shell32
+    shcore
+    dwmapi
+    ole32
+    d3d11
+    dxgi
+    d2d1
+    dwrite
+    dcomp
+)
+
 include(CTest)
 if(BRIGHTNESS_BUILD_TESTS AND BUILD_TESTING)
     add_executable(brightness_core_tests
