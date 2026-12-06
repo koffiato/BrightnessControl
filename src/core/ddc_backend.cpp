@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <format>
 #include <mutex>
 #include <string_view>
@@ -24,6 +25,9 @@ constexpr auto kVesaI2cSettleDelay = std::chrono::milliseconds{45};
 constexpr auto kRetryBackoffDelay = std::chrono::milliseconds{60};
 constexpr auto kWriteSwitchDelay = std::chrono::milliseconds{40};
 constexpr auto kWriteRetryDelay = std::chrono::milliseconds{50};
+constexpr DWORD kMaxPhysicalMonitorsPerHMonitor = 32;
+constexpr UINT32 kMaxDisplayConfigPaths = 256;
+constexpr UINT32 kMaxDisplayConfigModes = 1024;
 
 [[nodiscard]] std::wstring TrimWide(std::wstring_view text) {
     while (!text.empty() && (text.front() == L' ' || text.front() == L'\0')) {
@@ -35,6 +39,13 @@ constexpr auto kWriteRetryDelay = std::chrono::milliseconds{50};
     return std::wstring{text};
 }
 
+template <std::size_t N>
+[[nodiscard]] std::wstring TrimFixedWide(const wchar_t (&buffer)[N]) {
+    const std::wstring_view raw{buffer, N};
+    const std::size_t nulPos = raw.find(L'\0');
+    return TrimWide(nulPos == std::wstring_view::npos ? raw : raw.substr(0, nulPos));
+}
+
 [[nodiscard]] bool IsGenericMonitorDescription(std::wstring_view desc) noexcept {
     return desc.empty() ||
            desc == L"Generic PnP Monitor" ||
@@ -44,17 +55,25 @@ constexpr auto kWriteRetryDelay = std::chrono::milliseconds{50};
 [[nodiscard]] std::unordered_map<std::wstring, std::wstring> QueryEdidDisplayNames() {
     std::unordered_map<std::wstring, std::wstring> names;
 
-    UINT32 pathCount = 0;
-    UINT32 modeCount = 0;
-    LONG status = ::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
-    if (status != ERROR_SUCCESS || pathCount == 0) {
-        return names;
-    }
-
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG status = ERROR_GEN_FAILURE;
 
     for (int attempt = 0; attempt < 3; ++attempt) {
+        UINT32 pathCount = 0;
+        UINT32 modeCount = 0;
+        status = ::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
+        if (status != ERROR_SUCCESS ||
+            pathCount == 0 ||
+            modeCount == 0 ||
+            pathCount > kMaxDisplayConfigPaths ||
+            modeCount > kMaxDisplayConfigModes) {
+            return names;
+        }
+
+        paths.resize(pathCount);
+        modes.resize(modeCount);
+
         status = ::QueryDisplayConfig(
             QDC_ONLY_ACTIVE_PATHS,
             &pathCount,
@@ -66,12 +85,9 @@ constexpr auto kWriteRetryDelay = std::chrono::milliseconds{50};
             paths.resize(pathCount);
             break;
         }
-        if (status == ERROR_INSUFFICIENT_BUFFER) {
-            paths.resize(pathCount);
-            modes.resize(modeCount);
-            continue;
+        if (status != ERROR_INSUFFICIENT_BUFFER) {
+            return names;
         }
-        return names;
     }
 
     if (status != ERROR_SUCCESS) {
@@ -99,8 +115,8 @@ constexpr auto kWriteRetryDelay = std::chrono::milliseconds{50};
             continue;
         }
 
-        const std::wstring gdiName = TrimWide(sourceName.viewGdiDeviceName);
-        const std::wstring friendlyName = TrimWide(targetName.monitorFriendlyDeviceName);
+        const std::wstring gdiName = TrimFixedWide(sourceName.viewGdiDeviceName);
+        const std::wstring friendlyName = TrimFixedWide(targetName.monitorFriendlyDeviceName);
         if (!gdiName.empty() && !friendlyName.empty()) {
             names.try_emplace(gdiName, friendlyName);
         }
@@ -116,7 +132,11 @@ struct EnumContext {
 BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lParam) noexcept {
     auto* ctx = reinterpret_cast<EnumContext*>(lParam);
     if (ctx != nullptr && hMonitor != nullptr) {
-        ctx->monitors.push_back(hMonitor);
+        try {
+            ctx->monitors.push_back(hMonitor);
+        } catch (...) {
+            return FALSE;
+        }
     }
     return TRUE;
 }
@@ -148,6 +168,9 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
     DWORD& maxB,
     bool& useLowLevelVcp,
     const std::stop_token& stopToken) {
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (stopToken.stop_requested()) {
             return false;
@@ -162,9 +185,10 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
             return false;
         }
 
+        MC_VCP_CODE_TYPE vcpType{};
         DWORD curVcp = 0;
         DWORD maxVcp = 0;
-        if (::GetVCPFeatureAndVCPFeatureReply(h, kVcpLuminanceCode, nullptr, &curVcp, &maxVcp) && maxVcp > 0) {
+        if (::GetVCPFeatureAndVCPFeatureReply(h, kVcpLuminanceCode, &vcpType, &curVcp, &maxVcp) && maxVcp > 0) {
             minB = 0;
             curB = curVcp;
             maxB = maxVcp;
@@ -191,6 +215,10 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
         outLastErr = ERROR_OPERATION_ABORTED;
         return false;
     }
+    if (h == INVALID_HANDLE_VALUE) {
+        outLastErr = ERROR_INVALID_HANDLE;
+        return false;
+    }
 
     DWORD hwVal = math::PercentToHardware(clampedPercent, minBrightness, maxBrightness);
     if (!useLowLevelVcp) {
@@ -204,9 +232,10 @@ BOOL CALLBACK CollectMonitorCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lPar
             return false;
         }
 
+        MC_VCP_CODE_TYPE vcpType{};
         DWORD curVcp = 0;
         DWORD maxVcp = 0;
-        if (::GetVCPFeatureAndVCPFeatureReply(h, kVcpLuminanceCode, nullptr, &curVcp, &maxVcp) && maxVcp > 0) {
+        if (::GetVCPFeatureAndVCPFeatureReply(h, kVcpLuminanceCode, &vcpType, &curVcp, &maxVcp) && maxVcp > 0) {
             minBrightness = 0;
             maxBrightness = maxVcp;
             hwVal = math::PercentToHardware(clampedPercent, minBrightness, maxBrightness);
@@ -269,11 +298,13 @@ std::vector<MonitorInfo> DdcBackend::Enumerate(std::stop_token stopToken) {
             continue;
         }
 
-        const std::wstring deviceName = TrimWide(mi.szDevice);
+        const std::wstring deviceName = TrimFixedWide(mi.szDevice);
         const bool isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
 
         DWORD physCount = 0;
-        if (!::GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, &physCount) || physCount == 0) {
+        if (!::GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, &physCount) ||
+            physCount == 0 ||
+            physCount > kMaxPhysicalMonitorsPerHMonitor) {
             continue;
         }
 
@@ -286,7 +317,11 @@ std::vector<MonitorInfo> DdcBackend::Enumerate(std::stop_token stopToken) {
         std::vector<PhysicalMonitorHandle> ownedHandles;
         ownedHandles.reserve(physCount);
         for (DWORD i = 0; i < physCount; ++i) {
-            ownedHandles.emplace_back(physMonitors[i].hPhysicalMonitor);
+            if (physMonitors[i].hPhysicalMonitor != INVALID_HANDLE_VALUE) {
+                ownedHandles.emplace_back(physMonitors[i].hPhysicalMonitor);
+            } else {
+                ownedHandles.emplace_back();
+            }
         }
 
         for (DWORD i = 0; i < physCount; ++i) {
@@ -304,7 +339,7 @@ std::vector<MonitorInfo> DdcBackend::Enumerate(std::stop_token stopToken) {
             if (const auto it = edidNames.find(deviceName); it != edidNames.end()) {
                 resolvedName = it->second;
             }
-            const std::wstring physDesc = TrimWide(physMonitors[i].szPhysicalMonitorDescription);
+            const std::wstring physDesc = TrimFixedWide(physMonitors[i].szPhysicalMonitorDescription);
             if (resolvedName.empty() && !IsGenericMonitorDescription(physDesc)) {
                 resolvedName = physDesc;
             }
@@ -319,7 +354,8 @@ std::vector<MonitorInfo> DdcBackend::Enumerate(std::stop_token stopToken) {
             DWORD minB = 0;
             DWORD curB = 0;
             DWORD maxB = 0;
-            if (QueryBrightnessWithRetry(entry.handle.Get(), minB, curB, maxB, entry.useLowLevelVcp, stopToken)) {
+            if (entry.handle &&
+                QueryBrightnessWithRetry(entry.handle.Get(), minB, curB, maxB, entry.useLowLevelVcp, stopToken)) {
                 entry.info.ddcSupported = true;
                 entry.info.minBrightness = minB;
                 entry.info.maxBrightness = maxB;
@@ -357,12 +393,14 @@ bool DdcBackend::ReacquireEntryHandle(PhysicalEntry& entry) {
         if (!::GetMonitorInfoW(hMon, &mi)) {
             continue;
         }
-        if (TrimWide(mi.szDevice) != entry.info.deviceName) {
+        if (TrimFixedWide(mi.szDevice) != entry.info.deviceName) {
             continue;
         }
 
         DWORD physCount = 0;
         if (!::GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, &physCount) ||
+            physCount == 0 ||
+            physCount > kMaxPhysicalMonitorsPerHMonitor ||
             physCount <= entry.physicalIndex) {
             continue;
         }
@@ -375,7 +413,11 @@ bool DdcBackend::ReacquireEntryHandle(PhysicalEntry& entry) {
         std::vector<PhysicalMonitorHandle> ownedHandles;
         ownedHandles.reserve(physCount);
         for (DWORD i = 0; i < physCount; ++i) {
-            ownedHandles.emplace_back(physMonitors[i].hPhysicalMonitor);
+            if (physMonitors[i].hPhysicalMonitor != INVALID_HANDLE_VALUE) {
+                ownedHandles.emplace_back(physMonitors[i].hPhysicalMonitor);
+            } else {
+                ownedHandles.emplace_back();
+            }
         }
 
         entry.handle = std::move(ownedHandles[entry.physicalIndex]);

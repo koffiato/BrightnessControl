@@ -196,6 +196,9 @@ public:
 
     std::vector<brightness::MonitorInfo> Enumerate(std::stop_token = {}) override {
         ++enumerateCalls;
+        if (throwOnEnumerate) {
+            throw std::runtime_error("Simulated enumeration failure");
+        }
         return {
             brightness::MonitorInfo{
                 .id = 1,
@@ -230,6 +233,9 @@ public:
                 return std::unexpected(brightness::Error{ERROR_OPERATION_ABORTED, L"Cancelled"});
             }
         }
+        if (throwOnWrite) {
+            throw std::runtime_error("Simulated write exception");
+        }
         if (failWrites) {
             return std::unexpected(brightness::Error{ERROR_GEN_FAILURE, L"Simulated I2C failure"});
         }
@@ -240,6 +246,8 @@ public:
     }
 
     bool failWrites = false;
+    bool throwOnEnumerate = false;
+    bool throwOnWrite = false;
     std::chrono::milliseconds writeWaitDuration{0};
     std::atomic<int> enumerateCalls{0};
     std::mutex mutex;
@@ -690,6 +698,63 @@ void TestMonitorWorkerErrorAndCancellation() {
     }
 }
 
+void TestMonitorWorkerExceptionRecovery() {
+    auto backend = std::make_unique<MockMonitorBackend>();
+    backend->throwOnEnumerate = true;
+    MockMonitorBackend* backendPtr = backend.get();
+
+    std::mutex cbMutex;
+    std::condition_variable cbCv;
+    int refreshCount = 0;
+    std::size_t lastMonitorCount = 999;
+    std::vector<brightness::Result<void>> writeResults;
+
+    brightness::WorkerCallbacks callbacks;
+    callbacks.onMonitorsRefreshed = [&](std::vector<brightness::MonitorInfo> monitors) {
+        {
+            std::lock_guard lock(cbMutex);
+            lastMonitorCount = monitors.size();
+            ++refreshCount;
+        }
+        cbCv.notify_all();
+    };
+    callbacks.onBrightnessApplied = [&](brightness::MonitorId, brightness::Result<void> res) {
+        {
+            std::lock_guard lock(cbMutex);
+            writeResults.push_back(std::move(res));
+        }
+        cbCv.notify_all();
+    };
+
+    brightness::MonitorWorker worker(std::move(backend), std::move(callbacks), std::chrono::milliseconds{5});
+
+    worker.RequestRefresh();
+    {
+        std::unique_lock lock(cbMutex);
+        EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return refreshCount == 1; }));
+        EXPECT_EQ(lastMonitorCount, std::size_t{0});
+    }
+
+    backendPtr->throwOnEnumerate = false;
+    backendPtr->throwOnWrite = true;
+    worker.SetBrightness(1, 40);
+    {
+        std::unique_lock lock(cbMutex);
+        EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return writeResults.size() == std::size_t{1}; }));
+        EXPECT_TRUE(!writeResults[0].has_value());
+        EXPECT_EQ(writeResults[0].error().code, static_cast<std::uint32_t>(ERROR_GEN_FAILURE));
+    }
+
+    backendPtr->throwOnWrite = false;
+    worker.SetBrightness(1, 65);
+    {
+        std::unique_lock lock(cbMutex);
+        EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return writeResults.size() == std::size_t{2}; }));
+        EXPECT_TRUE(writeResults[1].has_value());
+    }
+    EXPECT_EQ(backendPtr->lastByMonitor[1], 65);
+}
+
 } // namespace
 
 int main() {
@@ -704,6 +769,7 @@ int main() {
     TestFlyoutAnimation();
     TestTrayIconAnimationAndTooltip();
     TestMonitorWorkerErrorAndCancellation();
+    TestMonitorWorkerExceptionRecovery();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";
