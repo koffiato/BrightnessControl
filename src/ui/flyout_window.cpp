@@ -100,6 +100,14 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
     }
 
     ApplyDwmAttributes();
+    ::SetWindowPos(
+        m_hwnd,
+        nullptr,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
     (void)m_hidListener.Register(m_hwnd);
     m_trayIcon.Add(m_hwnd, WM_APP_TRAY, m_dpi, m_theme.isDarkTaskbar);
@@ -146,8 +154,13 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_NCHITTEST:
         return HTCLIENT;
 
-    case WM_NCACTIVATE:
-        return TRUE;
+    case WM_NCACTIVATE: {
+        const LRESULT res = ::DefWindowProcW(m_hwnd, msg, TRUE, static_cast<LPARAM>(-1));
+        if (::IsWindowVisible(m_hwnd)) {
+            ::InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return res;
+    }
 
     case WM_NCPAINT:
         return 0;
@@ -383,17 +396,17 @@ void FlyoutWindow::ApplyDwmAttributes() {
         return;
     }
 
-    const MARGINS margins{-1, -1, -1, -1};
-    ::DwmExtendFrameIntoClientArea(m_hwnd, &margins);
-
     const BOOL darkMode = m_theme.isDarkApp ? TRUE : FALSE;
     ::DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
 
     const DWM_WINDOW_CORNER_PREFERENCE cornerPref = DWMWCP_ROUND;
     ::DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
 
-    const DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_TRANSIENTWINDOW;
+    const DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_MAINWINDOW;
     ::DwmSetWindowAttribute(m_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+
+    const MARGINS margins{-1, -1, -1, -1};
+    ::DwmExtendFrameIntoClientArea(m_hwnd, &margins);
 }
 
 void FlyoutWindow::UpdateLayout() {
@@ -512,6 +525,7 @@ void FlyoutWindow::ShowFlyoutOsd() {
 
         PositionAndResizeFlyout();
         ::ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+        ::DefWindowProcW(m_hwnd, WM_NCACTIVATE, TRUE, static_cast<LPARAM>(-1));
         ::InvalidateRect(m_hwnd, nullptr, FALSE);
         ::UpdateWindow(m_hwnd);
     } else {
