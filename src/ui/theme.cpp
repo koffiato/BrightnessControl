@@ -148,6 +148,26 @@ ThemePalette LoadSystemTheme() {
 }
 
 void EnableDarkModeMenus() noexcept {
+    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == nullptr) {
+        return;
+    }
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    auto rtlGetVersion = reinterpret_cast<RtlGetVersionFn>(
+        ::GetProcAddress(ntdll, "RtlGetVersion"));
+    if (rtlGetVersion == nullptr) {
+        return;
+    }
+    OSVERSIONINFOW ver{};
+    ver.dwOSVersionInfoSize = sizeof(ver);
+    const bool supportedBuild =
+        rtlGetVersion(&ver) == 0 &&
+        (ver.dwMajorVersion > 10 ||
+         (ver.dwMajorVersion == 10 && ver.dwBuildNumber >= 17763));
+    if (!supportedBuild) {
+        return;
+    }
+
     HMODULE uxtheme = ::GetModuleHandleW(L"uxtheme.dll");
     if (uxtheme == nullptr) {
         uxtheme = ::LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);

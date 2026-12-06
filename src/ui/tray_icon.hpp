@@ -3,6 +3,7 @@
 #include "core/raii.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <optional>
 #include <string>
@@ -44,6 +45,9 @@ public:
     [[nodiscard]] UINT ShowContextMenu(HWND owner, bool autostartEnabled) const;
 
 private:
+    static constexpr UINT kTrayIconId = 1;
+
+    void ApplyIconIdentity(NOTIFYICONDATAW& nid) const noexcept;
     [[nodiscard]] UniqueHIcon BuildCurrentIcon() const;
 
     HWND m_hwnd = nullptr;
@@ -51,6 +55,7 @@ private:
     UINT m_dpi = 96;
     bool m_isDarkTaskbar = true;
     bool m_added = false;
+    bool m_useGuid = true;
     float m_brightnessRatio = 1.0f;
     float m_rotationRad = 0.0f;
     std::wstring m_tooltip = L"BrightnessControl";

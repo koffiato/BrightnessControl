@@ -155,6 +155,17 @@ TrayIcon::~TrayIcon() {
     Remove();
 }
 
+void TrayIcon::ApplyIconIdentity(NOTIFYICONDATAW& nid) const noexcept {
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = m_hwnd;
+    if (m_useGuid) {
+        nid.uFlags |= NIF_GUID;
+        nid.guidItem = kTrayIconGuid;
+    } else {
+        nid.uID = kTrayIconId;
+    }
+}
+
 UniqueHIcon TrayIcon::BuildCurrentIcon() const {
     const int iconPx = ::GetSystemMetricsForDpi(SM_CXSMICON, m_dpi);
     return CreateSunIcon(iconPx, m_isDarkTaskbar, m_brightnessRatio, m_rotationRad);
@@ -167,26 +178,38 @@ bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
     m_isDarkTaskbar = isDarkTaskbar;
     m_icon = BuildCurrentIcon();
 
-    NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = m_hwnd;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_GUID;
-    nid.uCallbackMessage = m_callbackMsg;
-    nid.hIcon = m_icon.Get();
-    nid.guidItem = kTrayIconGuid;
-    ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
+    auto tryAdd = [&](bool useGuid) -> bool {
+        m_useGuid = useGuid;
+        NOTIFYICONDATAW nid{};
+        ApplyIconIdentity(nid);
+        nid.uFlags |= NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        nid.uCallbackMessage = m_callbackMsg;
+        nid.hIcon = m_icon.Get();
+        ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
 
-    if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
-        // If a previous instance crashed and left a stale GUID registration, try deleting and re-adding once.
-        ::Shell_NotifyIconW(NIM_DELETE, &nid);
         if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
-            m_added = false;
-            return false;
+            // If a previous instance crashed and left a stale registration, try deleting and re-adding once.
+            NOTIFYICONDATAW delNid{};
+            ApplyIconIdentity(delNid);
+            ::Shell_NotifyIconW(NIM_DELETE, &delNid);
+            if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
+                return false;
+            }
         }
+
+        NOTIFYICONDATAW verNid{};
+        ApplyIconIdentity(verNid);
+        verNid.uVersion = NOTIFYICON_VERSION_4;
+        ::Shell_NotifyIconW(NIM_SETVERSION, &verNid);
+        return true;
+    };
+
+    // Windows binds NIF_GUID to a specific exe path; fall back to uID if GUID registration fails.
+    if (!tryAdd(true) && !tryAdd(false)) {
+        m_added = false;
+        return false;
     }
 
-    nid.uVersion = NOTIFYICON_VERSION_4;
-    ::Shell_NotifyIconW(NIM_SETVERSION, &nid);
     m_added = true;
     return true;
 }
@@ -198,11 +221,9 @@ void TrayIcon::UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar) {
 
     if (m_added && m_hwnd != nullptr) {
         NOTIFYICONDATAW nid{};
-        nid.cbSize = sizeof(nid);
-        nid.hWnd = m_hwnd;
-        nid.uFlags = NIF_ICON | NIF_GUID;
+        ApplyIconIdentity(nid);
+        nid.uFlags |= NIF_ICON;
         nid.hIcon = newIcon.Get();
-        nid.guidItem = kTrayIconGuid;
         ::Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
     m_icon = std::move(newIcon);
@@ -221,11 +242,9 @@ void TrayIcon::UpdateVisual(float brightnessRatio, float rotationRad) {
 
     if (m_added && m_hwnd != nullptr) {
         NOTIFYICONDATAW nid{};
-        nid.cbSize = sizeof(nid);
-        nid.hWnd = m_hwnd;
-        nid.uFlags = NIF_ICON | NIF_GUID;
+        ApplyIconIdentity(nid);
+        nid.uFlags |= NIF_ICON;
         nid.hIcon = newIcon.Get();
-        nid.guidItem = kTrayIconGuid;
         ::Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
     m_icon = std::move(newIcon);
@@ -242,10 +261,8 @@ void TrayIcon::UpdateTooltip(std::wstring_view tooltip) {
     }
 
     NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = m_hwnd;
-    nid.uFlags = NIF_TIP | NIF_SHOWTIP | NIF_GUID;
-    nid.guidItem = kTrayIconGuid;
+    ApplyIconIdentity(nid);
+    nid.uFlags |= NIF_TIP | NIF_SHOWTIP;
     ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
     ::Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
@@ -263,10 +280,7 @@ void TrayIcon::Remove() noexcept {
     }
 
     NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = m_hwnd;
-    nid.uFlags = NIF_GUID;
-    nid.guidItem = kTrayIconGuid;
+    ApplyIconIdentity(nid);
     ::Shell_NotifyIconW(NIM_DELETE, &nid);
     m_added = false;
 }
@@ -279,7 +293,11 @@ std::optional<RECT> TrayIcon::GetRect() const noexcept {
     NOTIFYICONIDENTIFIER nii{};
     nii.cbSize = sizeof(nii);
     nii.hWnd = m_hwnd;
-    nii.guidItem = kTrayIconGuid;
+    if (m_useGuid) {
+        nii.guidItem = kTrayIconGuid;
+    } else {
+        nii.uID = kTrayIconId;
+    }
 
     RECT rc{};
     if (SUCCEEDED(::Shell_NotifyIconGetRect(&nii, &rc))) {

@@ -45,13 +45,15 @@ FlyoutWindow::FlyoutWindow(std::unique_ptr<IMonitorBackend> backend) {
             m_pendingMonitors = std::move(monitors);
             m_hasPendingMonitors = true;
         }
-        if (m_hwnd != nullptr) {
-            ::PostMessageW(m_hwnd, WM_APP_MONITORS_READY, 0, 0);
+        const HWND hwnd = m_callbackHwnd.load(std::memory_order_acquire);
+        if (hwnd != nullptr) {
+            ::PostMessageW(hwnd, WM_APP_MONITORS_READY, 0, 0);
         }
     };
     callbacks.onBrightnessApplied = [this](MonitorId id, Result<void> result) {
-        if (!result && m_hwnd != nullptr) {
-            ::PostMessageW(m_hwnd, WM_APP_BRIGHTNESS_RESULT, static_cast<WPARAM>(id), 0);
+        const HWND hwnd = m_callbackHwnd.load(std::memory_order_acquire);
+        if (!result && hwnd != nullptr) {
+            ::PostMessageW(hwnd, WM_APP_BRIGHTNESS_RESULT, static_cast<WPARAM>(id), 0);
         }
     };
 
@@ -59,6 +61,7 @@ FlyoutWindow::FlyoutWindow(std::unique_ptr<IMonitorBackend> backend) {
 }
 
 FlyoutWindow::~FlyoutWindow() {
+    m_callbackHwnd.store(nullptr, std::memory_order_release);
     if (m_worker) {
         m_worker->Stop();
         m_worker.reset();
@@ -106,6 +109,7 @@ bool FlyoutWindow::Create(HINSTANCE instance) {
     if (m_hwnd == nullptr) {
         return false;
     }
+    m_callbackHwnd.store(m_hwnd, std::memory_order_release);
 
     ApplyDwmAttributes();
     ::SetWindowPos(
@@ -131,13 +135,18 @@ LRESULT CALLBACK FlyoutWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         if (self != nullptr) {
             self->m_hwnd = hwnd;
+            self->m_callbackHwnd.store(hwnd, std::memory_order_release);
         }
     } else {
         self = reinterpret_cast<FlyoutWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
 
     if (self != nullptr) {
-        return self->HandleMessage(msg, wParam, lParam);
+        try {
+            return self->HandleMessage(msg, wParam, lParam);
+        } catch (...) {
+            return 0;
+        }
     }
     return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -426,6 +435,7 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return TRUE;
 
     case WM_DESTROY:
+        m_callbackHwnd.store(nullptr, std::memory_order_release);
         ::KillTimer(m_hwnd, kKeyRepeatTimerId);
         ::KillTimer(m_hwnd, kOsdHideTimerId);
         ::KillTimer(m_hwnd, kAnimTimerId);

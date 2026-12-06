@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <memory>
@@ -81,6 +82,7 @@ private:
     [[nodiscard]] int ToPx(float dip) const noexcept;
 
     HWND m_hwnd = nullptr;
+    std::atomic<HWND> m_callbackHwnd{nullptr};
     UINT m_dpi = 96;
     UINT m_taskbarCreatedMsg = 0;
     UINT m_showExistingMsg = 0;

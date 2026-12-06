@@ -168,7 +168,9 @@ bool FluentGdiRenderer::EnsureResources(HWND hwnd, UINT pixelWidth, UINT pixelHe
         return false;
     }
 
-    if (m_width == w && m_height == h && m_canvasDc != nullptr && m_textDc != nullptr) {
+    if (m_width == w && m_height == h &&
+        m_canvasDc != nullptr && m_textDc != nullptr &&
+        m_canvasBits != nullptr && m_textBits != nullptr) {
         return true;
     }
 
@@ -400,19 +402,23 @@ void FluentGdiRenderer::DrawTextAlpha(
         return;
     }
 
-    const std::size_t rowBytes = static_cast<std::size_t>(pxRect.right - pxRect.left) * 4;
-    for (int y = pxRect.top; y < pxRect.bottom; ++y) {
-        const std::size_t offset = (static_cast<std::size_t>(y) * static_cast<std::size_t>(m_width) +
-                                    static_cast<std::size_t>(pxRect.left)) *
-                                   4;
-        std::memset(m_textBits + offset, 0, rowBytes);
-    }
+    auto clearTextRect = [&]() noexcept {
+        const std::size_t rowBytes = static_cast<std::size_t>(pxRect.right - pxRect.left) * 4;
+        for (int y = pxRect.top; y < pxRect.bottom; ++y) {
+            const std::size_t offset = (static_cast<std::size_t>(y) * static_cast<std::size_t>(m_width) +
+                                        static_cast<std::size_t>(pxRect.left)) *
+                                       4;
+            std::memset(m_textBits + offset, 0, rowBytes);
+        }
+    };
+    clearTextRect();
 
     const HGDIOBJ oldFont = ::SelectObject(m_textDc, font);
     const std::uint8_t cr = ClampByte(color.r * 255.0f);
     const std::uint8_t cg = ClampByte(color.g * 255.0f);
     const std::uint8_t cb = ClampByte(color.b * 255.0f);
 
+    bool drewThemed = false;
     if (m_themeHandle != nullptr) {
         DTTOPTS opts{};
         opts.dwSize = sizeof(opts);
@@ -420,7 +426,7 @@ void FluentGdiRenderer::DrawTextAlpha(
         opts.crText = RGB(cr, cg, cb);
 
         RECT drawRect = pxRect;
-        ::DrawThemeTextEx(
+        const HRESULT hr = ::DrawThemeTextEx(
             m_themeHandle,
             m_textDc,
             0,
@@ -430,26 +436,33 @@ void FluentGdiRenderer::DrawTextAlpha(
             dtFlags,
             &drawRect,
             &opts);
-        ::GdiFlush();
-        ::SelectObject(m_textDc, oldFont);
+        if (SUCCEEDED(hr)) {
+            ::GdiFlush();
+            ::SelectObject(m_textDc, oldFont);
 
-        const float alphaScale = std::clamp(color.a, 0.0f, 1.0f);
-        for (int y = pxRect.top; y < pxRect.bottom; ++y) {
-            const std::size_t base = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_width);
-            for (int x = pxRect.left; x < pxRect.right; ++x) {
-                const std::size_t idx = (base + static_cast<std::size_t>(x)) * 4;
-                const std::uint8_t srcA = m_textBits[idx + 3];
-                if (srcA == 0) {
-                    continue;
+            const float alphaScale = std::clamp(color.a, 0.0f, 1.0f);
+            for (int y = pxRect.top; y < pxRect.bottom; ++y) {
+                const std::size_t base = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_width);
+                for (int x = pxRect.left; x < pxRect.right; ++x) {
+                    const std::size_t idx = (base + static_cast<std::size_t>(x)) * 4;
+                    const std::uint8_t srcA = m_textBits[idx + 3];
+                    if (srcA == 0) {
+                        continue;
+                    }
+                    const float sb = (static_cast<float>(m_textBits[idx + 0]) / 255.0f) * alphaScale;
+                    const float sg = (static_cast<float>(m_textBits[idx + 1]) / 255.0f) * alphaScale;
+                    const float sr = (static_cast<float>(m_textBits[idx + 2]) / 255.0f) * alphaScale;
+                    const float sa = (static_cast<float>(srcA) / 255.0f) * alphaScale;
+                    BlendPremultipliedPixel(x, y, sr, sg, sb, sa);
                 }
-                const float sb = (static_cast<float>(m_textBits[idx + 0]) / 255.0f) * alphaScale;
-                const float sg = (static_cast<float>(m_textBits[idx + 1]) / 255.0f) * alphaScale;
-                const float sr = (static_cast<float>(m_textBits[idx + 2]) / 255.0f) * alphaScale;
-                const float sa = (static_cast<float>(srcA) / 255.0f) * alphaScale;
-                BlendPremultipliedPixel(x, y, sr, sg, sb, sa);
             }
+            drewThemed = true;
+        } else {
+            clearTextRect();
         }
-    } else {
+    }
+
+    if (!drewThemed) {
         ::SetBkMode(m_textDc, TRANSPARENT);
         ::SetTextColor(m_textDc, RGB(255, 255, 255));
         RECT drawRect = pxRect;
@@ -520,7 +533,7 @@ void FluentGdiRenderer::Paint(
             FillRoundedRect(rect, 6.0f, theme.buttonHover);
         }
 
-        const wchar_t glyphStr[1] = {glyph};
+        const wchar_t glyphStr[2] = {glyph, L'\0'};
         DrawTextAlpha(
             std::wstring_view(glyphStr, 1),
             m_smallIconFont,
