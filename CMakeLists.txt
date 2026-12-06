@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(BrightnessControl VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(BRIGHTNESS_BUILD_TESTS "Build unit tests for brightness_core" ON)
+
+add_library(brightness_compile_options INTERFACE)
+target_compile_features(brightness_compile_options INTERFACE cxx_std_23)
+target_compile_definitions(brightness_compile_options INTERFACE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+    _WIN32_WINNT=0x0A00
+    NTDDI_VERSION=0x0A00000C
+)
+if(MSVC)
+    target_compile_options(brightness_compile_options INTERFACE
+        /W4
+        /WX
+        /permissive-
+        /utf-8
+        /Zc:__cplusplus
+        /EHsc
+        /external:anglebrackets
+        /external:W0
+        $<$<CONFIG:Release>:/O2>
+    )
+endif()
+
+add_library(brightness_core STATIC
+    src/core/error.hpp
+    src/core/error.cpp
+    src/core/raii.hpp
+    src/core/brightness_math.hpp
+)
+target_include_directories(brightness_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(brightness_core PUBLIC
+    brightness_compile_options
+)
+
+add_executable(BrightnessControl WIN32
+    src/main.cpp
+    res/app.manifest
+    res/app.rc
+)
+target_link_libraries(BrightnessControl PRIVATE
+    brightness_core
+    user32
+)
