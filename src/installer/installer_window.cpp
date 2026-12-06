@@ -219,8 +219,10 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CAPTURECHANGED:
-        m_pressed = HitKind::None;
-        Render();
+        if (m_pressed != HitKind::None) {
+            m_pressed = HitKind::None;
+            Render();
+        }
         return 0;
 
     case WM_LBUTTONDOWN:
@@ -901,13 +903,14 @@ void InstallerWindow::OnLButtonDown(int pxX, int pxY) {
 }
 
 void InstallerWindow::OnLButtonUp(int pxX, int pxY) {
-    if (::GetCapture() == m_hwnd) {
-        ::ReleaseCapture();
-    }
     const HitKind hit = HitTest(ToDip(pxX), ToDip(pxY));
     const HitKind wasPressed = m_pressed;
     m_pressed = HitKind::None;
     m_hovered = hit;
+
+    if (::GetCapture() == m_hwnd) {
+        ::ReleaseCapture();
+    }
 
     if (hit != HitKind::None && hit == wasPressed) {
         ActivateTarget(hit);

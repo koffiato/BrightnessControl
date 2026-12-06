@@ -8,22 +8,22 @@ A small Windows 11 system tray app for adjusting external monitor brightness ove
 
 - System tray flyout that matches your Windows 11 light/dark theme and accent color
 - Separate sliders for each connected monitor, plus a button to link all sliders together
-- Works with your keyboard's Brightness Up / Brightness Down keys (with a brief on-screen slider that doesn't steal focus)
+- Works with brightness control buttons
 - Very light on system resources
 - Optional **Start with Windows** setting
 
 ## Install
 
-Run `BrightnessControlSetup.exe` to install for your user account (no administrator prompt required). It adds a Start Menu shortcut and registers in **Windows Settings -> Apps -> Installed Apps** so you can uninstall it anytime.
+Run `BrightnessControlSetup.exe` to install for your user account. It adds a Start Menu shortcut and registers in **Windows Settings -> Apps -> Installed Apps** so you can uninstall it anytime.
 
-If you prefer not to install it, you can run `BrightnessControl.exe` directly on its own.
+If you prefer to use without installing, just run `BrightnessControl.exe` directly on its own.
 
 > May require enabling DDC/CI in your monitor's on-screen menu.
 
 ## Controls
 
 - **Tray icon**: Left-click the sun icon to show or hide the flyout. Right-click for **Refresh Displays**, **Start with Windows**, and **Exit**.
-- **Brightness keys**: Press or hold your keyboard's Brightness Up / Brightness Down keys anytime to adjust brightness in `5%` steps.
+- **Brightness keys**: Press or hold your keyboard's Brightness Up/Down keys anytime to adjust brightness in `5%` steps.
 - **Mouse**: Click or drag a slider, or scroll your mouse wheel over a monitor row (`±5%`).
 - **Keyboard** (when the flyout is open):
   - `Up` / `Down` / `Tab`: Switch between monitors

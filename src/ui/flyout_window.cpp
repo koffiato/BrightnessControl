@@ -295,10 +295,12 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CAPTURECHANGED:
-        m_draggingMonitor.reset();
-        m_pressed = {};
-        if (::IsWindowVisible(m_hwnd)) {
-            Render();
+        if (m_draggingMonitor || m_pressed.kind != HitTargetKind::None) {
+            m_draggingMonitor.reset();
+            m_pressed = {};
+            if (::IsWindowVisible(m_hwnd)) {
+                Render();
+            }
         }
         return 0;
 
@@ -820,15 +822,15 @@ void FlyoutWindow::OnLButtonUp(int pxX, int pxY) {
     const float dipX = ToDip(pxX);
     const float dipY = ToDip(pxY);
 
+    const HitTestResult hit = HitTestLayout(m_layout, dipX, dipY);
+    const HitTestResult wasPressed = m_pressed;
     m_draggingMonitor.reset();
+    m_pressed = {};
+    m_hovered = hit;
+
     if (::GetCapture() == m_hwnd) {
         ::ReleaseCapture();
     }
-
-    const HitTestResult hit = HitTestLayout(m_layout, dipX, dipY);
-    const HitTestResult wasPressed = m_pressed;
-    m_pressed = {};
-    m_hovered = hit;
 
     if (wasPressed.kind == HitTargetKind::RefreshButton && hit.kind == HitTargetKind::RefreshButton) {
         m_isLoading = true;
