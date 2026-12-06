@@ -153,4 +153,12 @@ if(BRIGHTNESS_BUILD_TESTS AND BUILD_TESTING)
         brightness_core
     )
     add_test(NAME brightness_core_tests COMMAND brightness_core_tests)
+
+    add_executable(installer_tests
+        tests/installer_tests.cpp
+    )
+    target_link_libraries(installer_tests PRIVATE
+        installer_engine
+    )
+    add_test(NAME installer_tests COMMAND installer_tests)
 endif()

@@ -9,7 +9,7 @@ A lightweight, native Windows 11 system tray DDC/CI monitor brightness controlle
 - **DDC/CI Hardware Control**: Enumerates displays via `EnumDisplayMonitors`, resolves EDID friendly names with `QueryDisplayConfig`, and controls brightness via DXVA2 (`GetMonitorBrightness`/`SetMonitorBrightness`) with automatic low-level VCP `0x10` fallback.
 - **Smooth Async Worker**: Dedicated `std::jthread` worker owns physical monitor handles and coalesces/throttles rapid slider drags (~40 ms) so I2C communication stays responsive without flooding monitors.
 - **Multi-Monitor Support**: Independent sliders per display plus a **Link Displays** toggle button when 2 or more DDC/CI-capable monitors are present.
-- **Start with Windows**: Optional autostart toggle stored in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **Native Single-File Installer**: `BrightnessControlSetup.exe` embeds `BrightnessControl.exe` in a standalone static-CRT C++23 executable with a Windows 11 Mica Fluent UI, `Uninstall.exe`, Start Menu/Desktop shortcuts, and Windows Installed Apps registration.
 
 ## Requirements
 
@@ -32,7 +32,23 @@ ctest --preset release
 ctest --preset debug
 ```
 
-The compiled binary is written to `build\Release\BrightnessControl.exe` (or `build\Debug\BrightnessControl.exe`).
+Outputs:
+- Standalone installer: `build\Release\BrightnessControlSetup.exe`
+- Portable application binary: `build\Release\BrightnessControl.exe`
+
+## Installer
+
+Run `BrightnessControlSetup.exe` for the interactive Windows 11 Mica installer (installs per-user to `%LOCALAPPDATA%\Programs\BrightnessControl` with no UAC prompt, writes `Uninstall.exe`, registers with **Settings -> Apps -> Installed Apps**, and optionally creates shortcuts and enables **Start with Windows**).
+
+Supported CLI flags for `BrightnessControlSetup.exe` (and `Uninstall.exe`):
+- `--silent` or `/S`: Unattended install or uninstall without showing a window
+- `--uninstall`: Run in uninstall mode
+- `--dir <path>`: Custom installation directory
+- `--no-autostart`: Do not enable Start with Windows
+- `--no-shortcuts`: Do not create Start Menu or Desktop shortcuts
+- `--desktop-shortcut`: Also create a Desktop shortcut
+- `--no-launch`: Do not launch `BrightnessControl.exe` after installing
+- `--no-register`: Skip registry entries and Windows Installed Apps registration
 
 ## Usage
 
@@ -51,4 +67,5 @@ The compiled binary is written to `build\Release\BrightnessControl.exe` (or `bui
 
 - `src/core/`: Pure C++23 core (`error`, `raii`, `brightness_math`, `monitor`, `ddc_backend`, `monitor_worker`, `autostart`) packaged into `brightness_core`.
 - `src/ui/`: Windows 11 theme palette (`theme`), DPI-independent layout/hit-testing (`layout`), DirectComposition + Direct2D renderer (`d2d_renderer`), supersampled tray icon (`tray_icon`), and acrylic flyout window (`flyout_window`).
-- `tests/`: Zero-dependency CTest suite (`brightness_core_tests`) covering brightness math, accent palette parsing, layout/hit-testing, and worker coalescing.
+- `src/installer/`: Self-extracting install/uninstall engine (`installer_engine`), Windows 11 Mica setup window (`installer_window`), and embedded `RCDATA` payload build (`BrightnessControlSetup`).
+- `tests/`: Zero-dependency CTest suites (`brightness_core_tests`, `installer_tests`).
