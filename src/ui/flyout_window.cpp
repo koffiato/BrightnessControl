@@ -145,6 +145,12 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_NCHITTEST:
         return HTCLIENT;
 
+    case WM_NCACTIVATE:
+        return TRUE;
+
+    case WM_NCPAINT:
+        return 0;
+
     case WM_ERASEBKGND:
         return 1;
 
