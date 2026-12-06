@@ -260,6 +260,7 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         UpdateLayout();
+        SyncTrayState();
         if (::IsWindowVisible(m_hwnd)) {
             PositionAndResizeFlyout();
             Render();
@@ -936,6 +937,7 @@ void FlyoutWindow::ApplyBrightnessToMonitor(std::size_t index, int percent) {
         return;
     }
 
+    bool anyChanged = false;
     const int clamped = math::ClampPercent(percent);
     if (m_linkDisplays) {
         for (auto& mon : m_monitors) {
@@ -944,6 +946,7 @@ void FlyoutWindow::ApplyBrightnessToMonitor(std::size_t index, int percent) {
             }
             if (mon.brightnessPercent != clamped) {
                 mon.brightnessPercent = clamped;
+                anyChanged = true;
                 if (m_worker) {
                     m_worker->SetBrightness(mon.id, clamped);
                 }
@@ -953,10 +956,15 @@ void FlyoutWindow::ApplyBrightnessToMonitor(std::size_t index, int percent) {
         auto& mon = m_monitors[index];
         if (mon.brightnessPercent != clamped) {
             mon.brightnessPercent = clamped;
+            anyChanged = true;
             if (m_worker) {
                 m_worker->SetBrightness(mon.id, clamped);
             }
         }
+    }
+
+    if (anyChanged) {
+        SyncTrayState();
     }
 }
 
@@ -985,6 +993,7 @@ void FlyoutWindow::HandleHardwareBrightnessStep(int delta) {
     } else if (m_linkDisplays) {
         AdjustMonitorByDelta(*firstCtrl, delta);
     } else {
+        bool anyChanged = false;
         for (auto& mon : m_monitors) {
             if (!mon.ddcSupported) {
                 continue;
@@ -992,14 +1001,30 @@ void FlyoutWindow::HandleHardwareBrightnessStep(int delta) {
             const int target = math::StepPercent(mon.brightnessPercent, delta);
             if (mon.brightnessPercent != target) {
                 mon.brightnessPercent = target;
+                anyChanged = true;
                 if (m_worker) {
                     m_worker->SetBrightness(mon.id, target);
                 }
             }
         }
+        if (anyChanged) {
+            SyncTrayState();
+        }
     }
 
     ShowFlyoutOsd();
+}
+
+void FlyoutWindow::SyncTrayState() {
+    m_trayIcon.UpdateTooltip(FormatTrayTooltip(m_monitors));
+
+    const auto pct = ComputeTrayBrightnessPercent(m_monitors);
+    if (!pct || m_hwnd == nullptr) {
+        return;
+    }
+
+    m_trayAnim.SnapTo(*pct);
+    m_trayIcon.UpdateVisual(m_trayAnim.BrightnessRatio(), m_trayAnim.RotationRad());
 }
 
 std::optional<std::size_t> FlyoutWindow::FirstControllableMonitor() const noexcept {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 namespace brightness::ui {
@@ -37,8 +38,13 @@ constexpr GUID kTrayIconGuid = {
 
 } // namespace
 
-UniqueHIcon CreateSunIcon(int sizePx, bool lightColor) {
+UniqueHIcon CreateSunIcon(
+    int sizePx,
+    bool lightColor,
+    float brightnessRatio,
+    float rotationRad) {
     const int size = std::max(sizePx, 16);
+    const float b = std::clamp(brightnessRatio, 0.0f, 1.0f);
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -61,12 +67,21 @@ UniqueHIcon CreateSunIcon(int sizePx, bool lightColor) {
     const std::uint8_t rgb = lightColor ? 255 : 26;
 
     const float half = static_cast<float>(size) * 0.5f;
-    const float ringCenterR = half * 0.38f;
-    const float ringHalfThickness = std::max(0.85f, half * 0.095f);
-    const float rayInnerR = half * 0.62f;
-    const float rayOuterR = half * 0.88f;
+    const float ringCenterR = half * 0.35f;
+    const float ringHalfThickness = std::max(0.80f, half * 0.09f);
+    const float rayInnerR = half * 0.59f;
+    const float rayOuterR = rayInnerR + half * (0.04f + 0.27f * b);
     const float rayHalfThickness = std::max(0.75f, half * 0.082f);
+    const float rayAlpha = std::clamp(b / 0.15f, 0.0f, 1.0f);
     const float aaWidth = 0.35f;
+
+    float cosAngles[8]{};
+    float sinAngles[8]{};
+    for (int k = 0; k < 8; ++k) {
+        const float angle = rotationRad + static_cast<float>(k) * (std::numbers::pi_v<float> / 4.0f);
+        cosAngles[k] = std::cos(angle);
+        sinAngles[k] = std::sin(angle);
+    }
 
     constexpr int kSubSamples = 4;
     constexpr float kInvSub = 1.0f / static_cast<float>(kSubSamples);
@@ -86,22 +101,25 @@ UniqueHIcon CreateSunIcon(int sizePx, bool lightColor) {
                     const float distCenter = std::sqrt(dx * dx + dy * dy);
 
                     // Hollow center ring
-                    float minSignedDist = std::abs(distCenter - ringCenterR) - ringHalfThickness;
+                    const float ringDist = std::abs(distCenter - ringCenterR) - ringHalfThickness;
+                    const float ringCov = SmoothCoverage(ringDist, aaWidth);
 
-                    // 8 radial rays
-                    for (int k = 0; k < 8; ++k) {
-                        const float angle = static_cast<float>(k) * (std::numbers::pi_v<float> / 4.0f);
-                        const float cosA = std::cos(angle);
-                        const float sinA = std::sin(angle);
-                        const float ax = half + rayInnerR * cosA;
-                        const float ay = half + rayInnerR * sinA;
-                        const float bx = half + rayOuterR * cosA;
-                        const float by = half + rayOuterR * sinA;
-                        const float rayDist = DistanceToSegment(px, py, ax, ay, bx, by) - rayHalfThickness;
-                        minSignedDist = std::min(minSignedDist, rayDist);
+                    // 8 radial rays scaling with brightness and rotated by rotationRad
+                    float rayCov = 0.0f;
+                    if (rayAlpha > 0.0f) {
+                        float minRayDist = 1e6f;
+                        for (int k = 0; k < 8; ++k) {
+                            const float ax = half + rayInnerR * cosAngles[k];
+                            const float ay = half + rayInnerR * sinAngles[k];
+                            const float bx = half + rayOuterR * cosAngles[k];
+                            const float by = half + rayOuterR * sinAngles[k];
+                            const float rayDist = DistanceToSegment(px, py, ax, ay, bx, by) - rayHalfThickness;
+                            minRayDist = std::min(minRayDist, rayDist);
+                        }
+                        rayCov = rayAlpha * SmoothCoverage(minRayDist, aaWidth);
                     }
 
-                    alphaSum += SmoothCoverage(minSignedDist, aaWidth);
+                    alphaSum += std::max(ringCov, rayCov);
                 }
             }
 
@@ -137,17 +155,17 @@ TrayIcon::~TrayIcon() {
     Remove();
 }
 
-void TrayIcon::RebuildIcon(UINT dpi, bool isDarkTaskbar) {
-    m_dpi = std::max(dpi, 96u);
-    m_isDarkTaskbar = isDarkTaskbar;
+UniqueHIcon TrayIcon::BuildCurrentIcon() const {
     const int iconPx = ::GetSystemMetricsForDpi(SM_CXSMICON, m_dpi);
-    m_icon = CreateSunIcon(iconPx, m_isDarkTaskbar);
+    return CreateSunIcon(iconPx, m_isDarkTaskbar, m_brightnessRatio, m_rotationRad);
 }
 
 bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
     m_hwnd = hwnd;
     m_callbackMsg = callbackMsg;
-    RebuildIcon(dpi, isDarkTaskbar);
+    m_dpi = std::max(dpi, 96u);
+    m_isDarkTaskbar = isDarkTaskbar;
+    m_icon = BuildCurrentIcon();
 
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
@@ -156,7 +174,7 @@ bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
     nid.uCallbackMessage = m_callbackMsg;
     nid.hIcon = m_icon.Get();
     nid.guidItem = kTrayIconGuid;
-    ::wcsncpy_s(nid.szTip, L"BrightnessControl", _TRUNCATE);
+    ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
 
     if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
         // If a previous instance crashed and left a stale GUID registration, try deleting and re-adding once.
@@ -174,7 +192,51 @@ bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
 }
 
 void TrayIcon::UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar) {
-    RebuildIcon(dpi, isDarkTaskbar);
+    m_dpi = std::max(dpi, 96u);
+    m_isDarkTaskbar = isDarkTaskbar;
+    UniqueHIcon newIcon = BuildCurrentIcon();
+
+    if (m_added && m_hwnd != nullptr) {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = m_hwnd;
+        nid.uFlags = NIF_ICON | NIF_GUID;
+        nid.hIcon = newIcon.Get();
+        nid.guidItem = kTrayIconGuid;
+        ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    m_icon = std::move(newIcon);
+}
+
+void TrayIcon::UpdateVisual(float brightnessRatio, float rotationRad) {
+    const float clamped = std::clamp(brightnessRatio, 0.0f, 1.0f);
+    if (std::fabs(clamped - m_brightnessRatio) < 0.001f &&
+        std::fabs(rotationRad - m_rotationRad) < 0.001f) {
+        return;
+    }
+
+    m_brightnessRatio = clamped;
+    m_rotationRad = rotationRad;
+    UniqueHIcon newIcon = BuildCurrentIcon();
+
+    if (m_added && m_hwnd != nullptr) {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = m_hwnd;
+        nid.uFlags = NIF_ICON | NIF_GUID;
+        nid.hIcon = newIcon.Get();
+        nid.guidItem = kTrayIconGuid;
+        ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    m_icon = std::move(newIcon);
+}
+
+void TrayIcon::UpdateTooltip(std::wstring_view tooltip) {
+    if (tooltip == m_tooltip) {
+        return;
+    }
+
+    m_tooltip = std::wstring{tooltip};
     if (!m_added || m_hwnd == nullptr) {
         return;
     }
@@ -182,9 +244,9 @@ void TrayIcon::UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar) {
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = m_hwnd;
-    nid.uFlags = NIF_ICON | NIF_GUID;
-    nid.hIcon = m_icon.Get();
+    nid.uFlags = NIF_TIP | NIF_SHOWTIP | NIF_GUID;
     nid.guidItem = kTrayIconGuid;
+    ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
     ::Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 

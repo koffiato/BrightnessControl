@@ -75,6 +75,7 @@ private:
     void AdjustMonitorByDelta(std::size_t index, int delta);
     void HandleHardwareBrightnessStep(int delta);
     void ShowFlyoutOsd();
+    void SyncTrayState();
     [[nodiscard]] std::optional<std::size_t> FirstControllableMonitor() const noexcept;
     [[nodiscard]] float ToDip(int px) const noexcept;
     [[nodiscard]] int ToPx(float dip) const noexcept;
@@ -105,6 +106,7 @@ private:
     ULONGLONG m_lastDeactivateTick = 0;
 
     FlyoutAnimation m_anim;
+    TrayIconAnimation m_trayAnim;
     int m_anchorX = 0;
     int m_anchorY = 0;
     int m_anchorW = 0;

@@ -5,6 +5,8 @@
 #include <windows.h>
 
 #include <optional>
+#include <string>
+#include <string_view>
 
 namespace brightness::ui {
 
@@ -15,7 +17,11 @@ enum TrayMenuCommand : UINT {
     IDM_EXIT = 1004,
 };
 
-[[nodiscard]] UniqueHIcon CreateSunIcon(int sizePx, bool lightColor);
+[[nodiscard]] UniqueHIcon CreateSunIcon(
+    int sizePx,
+    bool lightColor,
+    float brightnessRatio = 1.0f,
+    float rotationRad = 0.0f);
 
 class TrayIcon {
 public:
@@ -29,6 +35,8 @@ public:
 
     bool Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar);
     void UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar);
+    void UpdateVisual(float brightnessRatio, float rotationRad);
+    void UpdateTooltip(std::wstring_view tooltip);
     void Recreate();
     void Remove() noexcept;
 
@@ -36,13 +44,16 @@ public:
     [[nodiscard]] UINT ShowContextMenu(HWND owner, bool autostartEnabled) const;
 
 private:
-    void RebuildIcon(UINT dpi, bool isDarkTaskbar);
+    [[nodiscard]] UniqueHIcon BuildCurrentIcon() const;
 
     HWND m_hwnd = nullptr;
     UINT m_callbackMsg = 0;
     UINT m_dpi = 96;
     bool m_isDarkTaskbar = true;
     bool m_added = false;
+    float m_brightnessRatio = 1.0f;
+    float m_rotationRad = 0.0f;
+    std::wstring m_tooltip = L"BrightnessControl";
     UniqueHIcon m_icon;
 };
 
