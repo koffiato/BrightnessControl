@@ -24,8 +24,11 @@ private:
     struct PhysicalEntry {
         MonitorInfo info;
         PhysicalMonitorHandle handle;
+        DWORD physicalIndex = 0;
         bool useLowLevelVcp = false;
     };
+
+    [[nodiscard]] bool ReacquireEntryHandle(PhysicalEntry& entry);
 
     std::vector<PhysicalEntry> m_entries;
 };

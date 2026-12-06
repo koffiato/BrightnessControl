@@ -305,6 +305,55 @@ void TestMonitorWorkerCoalescing() {
     // Worker destructor must join cleanly without deadlock
 }
 
+void TestMonitorWorkerRefreshThenWrite() {
+    auto backend = std::make_unique<MockMonitorBackend>();
+    MockMonitorBackend* backendPtr = backend.get();
+
+    std::mutex cbMutex;
+    std::condition_variable cbCv;
+    int refreshCallbacks = 0;
+    int lastAppliedMon1 = -1;
+
+    brightness::WorkerCallbacks callbacks;
+    callbacks.onMonitorsRefreshed = [&](std::vector<brightness::MonitorInfo>) {
+        {
+            std::lock_guard lock(cbMutex);
+            ++refreshCallbacks;
+        }
+        cbCv.notify_all();
+    };
+    callbacks.onBrightnessApplied = [&](brightness::MonitorId id, brightness::Result<void> res) {
+        EXPECT_TRUE(res.has_value());
+        if (id == 1) {
+            std::lock_guard lock(cbMutex);
+            lastAppliedMon1 = backendPtr->lastByMonitor[1];
+            cbCv.notify_all();
+        }
+    };
+
+    brightness::MonitorWorker worker(
+        std::move(backend),
+        std::move(callbacks),
+        std::chrono::milliseconds{10});
+
+    // Back-to-back refresh requests followed by brightness write
+    worker.RequestRefresh();
+    worker.RequestRefresh();
+    {
+        std::unique_lock lock(cbMutex);
+        const bool ok = cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return refreshCallbacks >= 1; });
+        EXPECT_TRUE(ok);
+    }
+
+    worker.SetBrightness(1, 77);
+    {
+        std::unique_lock lock(cbMutex);
+        const bool ok = cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return lastAppliedMon1 == 77; });
+        EXPECT_TRUE(ok);
+    }
+    EXPECT_EQ(backendPtr->lastByMonitor[1], 77);
+}
+
 } // namespace
 
 int main() {
@@ -313,6 +362,7 @@ int main() {
     TestThemeAccentPalette();
     TestFlyoutLayoutAndHitTesting();
     TestMonitorWorkerCoalescing();
+    TestMonitorWorkerRefreshThenWrite();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";

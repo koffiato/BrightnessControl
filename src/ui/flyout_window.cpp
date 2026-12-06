@@ -170,13 +170,33 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_APP_MONITORS_READY: {
         std::vector<MonitorInfo> updated;
+        bool hasData = false;
         {
             std::lock_guard lock(m_pendingMutex);
             if (m_hasPendingMonitors) {
                 updated = std::move(m_pendingMonitors);
                 m_hasPendingMonitors = false;
+                hasData = true;
             }
         }
+        if (!hasData) {
+            return 0;
+        }
+
+        // Preserve optimistic brightness while actively dragging a slider.
+        if (m_draggingMonitor && *m_draggingMonitor < m_monitors.size()) {
+            const MonitorInfo& dragged = m_monitors[*m_draggingMonitor];
+            for (auto& mon : updated) {
+                if (mon.id == dragged.id ||
+                    (!mon.deviceName.empty() && mon.deviceName == dragged.deviceName)) {
+                    if (mon.ddcSupported) {
+                        mon.brightnessPercent = dragged.brightnessPercent;
+                    }
+                    break;
+                }
+            }
+        }
+
         m_monitors = std::move(updated);
         m_isLoading = false;
         m_lastRefreshTime = std::chrono::steady_clock::now();
@@ -389,10 +409,10 @@ void FlyoutWindow::ShowFlyout() {
     ApplyDwmAttributes();
     m_showKeyboardFocus = false;
 
-    const auto now = std::chrono::steady_clock::now();
-    if ((m_monitors.empty() && !m_isLoading) ||
-        (m_lastRefreshTime != std::chrono::steady_clock::time_point{} &&
-         (now - m_lastRefreshTime) > std::chrono::seconds{5})) {
+    const bool anyDdcSupported = std::ranges::any_of(
+        m_monitors,
+        [](const MonitorInfo& m) { return m.ddcSupported; });
+    if (!m_isLoading && (m_monitors.empty() || !anyDdcSupported)) {
         m_isLoading = m_monitors.empty();
         if (m_worker) {
             m_worker->RequestRefresh();
