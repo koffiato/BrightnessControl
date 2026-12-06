@@ -1,6 +1,7 @@
 #include "core/brightness_math.hpp"
 #include "core/monitor.hpp"
 #include "core/monitor_worker.hpp"
+#include "core/raii.hpp"
 #include "ui/layout.hpp"
 #include "ui/theme.hpp"
 
@@ -354,6 +355,24 @@ void TestMonitorWorkerRefreshThenWrite() {
     EXPECT_EQ(backendPtr->lastByMonitor[1], 77);
 }
 
+void TestPhysicalMonitorZeroHandle() {
+    brightness::PhysicalMonitorHandle empty;
+    EXPECT_TRUE(!empty);
+
+    // dxva2.dll returns 0x0 (nullptr) for the first physical monitor handle.
+    brightness::PhysicalMonitorHandle zeroHandle(nullptr);
+    EXPECT_TRUE(static_cast<bool>(zeroHandle));
+    EXPECT_EQ(zeroHandle.Get(), static_cast<HANDLE>(nullptr));
+
+    brightness::PhysicalMonitorHandle moved(std::move(zeroHandle));
+    EXPECT_TRUE(!zeroHandle);
+    EXPECT_TRUE(static_cast<bool>(moved));
+    EXPECT_EQ(moved.Get(), static_cast<HANDLE>(nullptr));
+
+    (void)moved.Release();
+    EXPECT_TRUE(!moved);
+}
+
 } // namespace
 
 int main() {
@@ -363,6 +382,7 @@ int main() {
     TestFlyoutLayoutAndHitTesting();
     TestMonitorWorkerCoalescing();
     TestMonitorWorkerRefreshThenWrite();
+    TestPhysicalMonitorZeroHandle();
 
     if (g_failed != 0) {
         std::cerr << g_failed << " assertion(s) failed.\n";

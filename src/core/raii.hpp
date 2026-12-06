@@ -4,6 +4,7 @@
 #include <objbase.h>
 #include <physicalmonitorenumerationapi.h>
 
+#include <optional>
 #include <utility>
 
 namespace brightness {
@@ -94,7 +95,60 @@ using UniqueHMenu = UniqueResource<HMENU, CloseMenuHandle>;
 using UniqueHBitmap = UniqueResource<HBITMAP, CloseBitmapHandle>;
 using UniqueHdc = UniqueResource<HDC, CloseDcHandle>;
 using UniqueRegKey = UniqueResource<HKEY, CloseRegKeyHandle>;
-using PhysicalMonitorHandle = UniqueResource<HANDLE, ClosePhysicalMonitor>;
+
+// DXVA2 allocates HPHYSICAL_MONITOR handles from a 0-based table, so HANDLE(0) is valid.
+class PhysicalMonitorHandle {
+public:
+    PhysicalMonitorHandle() noexcept = default;
+    explicit PhysicalMonitorHandle(HANDLE handle) noexcept : m_handle(handle) {}
+
+    ~PhysicalMonitorHandle() noexcept {
+        Reset();
+    }
+
+    PhysicalMonitorHandle(const PhysicalMonitorHandle&) = delete;
+    PhysicalMonitorHandle& operator=(const PhysicalMonitorHandle&) = delete;
+
+    PhysicalMonitorHandle(PhysicalMonitorHandle&& other) noexcept
+        : m_handle(std::exchange(other.m_handle, std::nullopt)) {}
+
+    PhysicalMonitorHandle& operator=(PhysicalMonitorHandle&& other) noexcept {
+        if (this != &other) {
+            Reset();
+            m_handle = std::exchange(other.m_handle, std::nullopt);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return m_handle.has_value();
+    }
+
+    [[nodiscard]] HANDLE Get() const noexcept {
+        return m_handle.value_or(nullptr);
+    }
+
+    [[nodiscard]] HANDLE Release() noexcept {
+        const HANDLE h = m_handle.value_or(nullptr);
+        m_handle.reset();
+        return h;
+    }
+
+    void Reset() noexcept {
+        if (m_handle.has_value()) {
+            ::DestroyPhysicalMonitor(*m_handle);
+            m_handle.reset();
+        }
+    }
+
+    void Reset(HANDLE newHandle) noexcept {
+        Reset();
+        m_handle = newHandle;
+    }
+
+private:
+    std::optional<HANDLE> m_handle;
+};
 
 class ComScope {
 public:
