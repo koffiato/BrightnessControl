@@ -119,9 +119,17 @@ void MonitorWorker::Run(std::stop_token stopToken) {
         }
 
         if (doRefresh && m_backend) {
-            auto monitors = m_backend->Enumerate(stopToken);
+            std::vector<MonitorInfo> monitors;
+            try {
+                monitors = m_backend->Enumerate(stopToken);
+            } catch (...) {
+                monitors.clear();
+            }
             if (!stopToken.stop_requested() && m_callbacks.onMonitorsRefreshed) {
-                m_callbacks.onMonitorsRefreshed(std::move(monitors));
+                try {
+                    m_callbacks.onMonitorsRefreshed(std::move(monitors));
+                } catch (...) {
+                }
             }
         }
 
@@ -129,13 +137,23 @@ void MonitorWorker::Run(std::stop_token stopToken) {
             if (stopToken.stop_requested() || !m_backend) {
                 break;
             }
-            auto res = m_backend->SetBrightness(id, percent, stopToken);
+            Result<void> res;
+            try {
+                res = m_backend->SetBrightness(id, percent, stopToken);
+            } catch (...) {
+                res = std::unexpected(Error{
+                    ERROR_GEN_FAILURE,
+                    L"Unexpected error while setting monitor brightness"});
+            }
             {
                 std::lock_guard lock(m_mutex);
                 m_lastWriteTimes[id] = Clock::now();
             }
             if (!stopToken.stop_requested() && m_callbacks.onBrightnessApplied) {
-                m_callbacks.onBrightnessApplied(id, std::move(res));
+                try {
+                    m_callbacks.onBrightnessApplied(id, std::move(res));
+                } catch (...) {
+                }
             }
         }
     }

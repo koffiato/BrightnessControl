@@ -41,31 +41,44 @@ namespace {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
-    brightness::ComScope com;
-    const auto opts = ParseProcessCommandLine();
+    bool silent = false;
+    try {
+        brightness::ComScope com;
+        const auto opts = ParseProcessCommandLine();
+        silent = opts.silent;
 
-    if (opts.silent) {
-        if (opts.uninstallMode) {
-            return brightness::installer::RunUninstall(opts) ? 0 : 1;
+        if (opts.silent) {
+            if (opts.uninstallMode) {
+                return brightness::installer::RunUninstall(opts) ? 0 : 1;
+            }
+            return brightness::installer::RunInstall(opts) ? 0 : 1;
         }
-        return brightness::installer::RunInstall(opts) ? 0 : 1;
-    }
 
-    brightness::ui::EnableDarkModeMenus();
-    brightness::installer::InstallerWindow window(opts);
-    if (!window.CreateAndShow(hInstance)) {
+        brightness::ui::EnableDarkModeMenus();
+        brightness::installer::InstallerWindow window(opts);
+        if (!window.CreateAndShow(hInstance)) {
+            return 1;
+        }
+
+        MSG msg{};
+        while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+
+        if (window.ShouldSelfDeleteOnExit()) {
+            brightness::installer::ScheduleSelfDeleteIfNeeded(window.InstallDir());
+        }
+
+        return static_cast<int>(msg.wParam);
+    } catch (...) {
+        if (!silent) {
+            ::MessageBoxW(
+                nullptr,
+                L"BrightnessControl Setup encountered an unexpected error.",
+                L"BrightnessControl Setup",
+                MB_OK | MB_ICONERROR);
+        }
         return 1;
     }
-
-    MSG msg{};
-    while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-    }
-
-    if (window.ShouldSelfDeleteOnExit()) {
-        brightness::installer::ScheduleSelfDeleteIfNeeded(window.InstallDir());
-    }
-
-    return static_cast<int>(msg.wParam);
 }

@@ -41,40 +41,54 @@ struct StartupFlags {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
-    const StartupFlags flags = ParseStartupFlags();
+    try {
+        const StartupFlags flags = ParseStartupFlags();
 
-    brightness::UniqueHandle instanceMutex;
-    if (!flags.standalone) {
-        instanceMutex.Reset(
-            ::CreateMutexW(nullptr, TRUE, L"Local\\BrightnessControl.SingleInstance"));
-        if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-            if (HWND existing = ::FindWindowW(brightness::ui::FlyoutWindow::kWindowClassName, nullptr);
-                existing != nullptr) {
-                const UINT showMsg = ::RegisterWindowMessageW(brightness::ui::FlyoutWindow::kShowMessageName);
-                if (showMsg != 0) {
-                    ::PostMessageW(existing, showMsg, 0, 0);
+        brightness::UniqueHandle instanceMutex;
+        if (!flags.standalone) {
+            instanceMutex.Reset(
+                ::CreateMutexW(nullptr, TRUE, L"Local\\BrightnessControl.SingleInstance"));
+            if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+                if (HWND existing = ::FindWindowW(brightness::ui::FlyoutWindow::kWindowClassName, nullptr);
+                    existing != nullptr) {
+                    const UINT showMsg = ::RegisterWindowMessageW(brightness::ui::FlyoutWindow::kShowMessageName);
+                    if (showMsg != 0) {
+                        ::PostMessageW(existing, showMsg, 0, 0);
+                    }
                 }
+                return 0;
             }
-            return 0;
         }
-    }
 
-    brightness::ui::EnableDarkModeMenus();
+        brightness::ui::EnableDarkModeMenus();
 
-    brightness::ui::FlyoutWindow flyout(std::make_unique<brightness::DdcBackend>());
-    if (!flyout.Create(hInstance)) {
+        brightness::ui::FlyoutWindow flyout(std::make_unique<brightness::DdcBackend>());
+        if (!flyout.Create(hInstance)) {
+            ::MessageBoxW(
+                nullptr,
+                L"BrightnessControl could not initialize its window.",
+                L"BrightnessControl",
+                MB_OK | MB_ICONERROR);
+            return 1;
+        }
+
+        if (flags.show) {
+            flyout.ShowFlyout();
+        }
+
+        MSG msg{};
+        while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+
+        return static_cast<int>(msg.wParam);
+    } catch (...) {
+        ::MessageBoxW(
+            nullptr,
+            L"BrightnessControl encountered an unexpected error.",
+            L"BrightnessControl",
+            MB_OK | MB_ICONERROR);
         return 1;
     }
-
-    if (flags.show) {
-        flyout.ShowFlyout();
-    }
-
-    MSG msg{};
-    while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-    }
-
-    return static_cast<int>(msg.wParam);
 }

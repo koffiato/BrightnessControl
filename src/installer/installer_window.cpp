@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <format>
 #include <utility>
 #include <vector>
 
@@ -68,6 +70,11 @@ bool InstallerWindow::CreateAndShow(HINSTANCE instance) {
     wc.lpszClassName = kWindowClassName;
 
     if (::RegisterClassExW(&wc) == 0 && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        ::MessageBoxW(
+            nullptr,
+            L"BrightnessControl Setup could not register its window class.",
+            L"BrightnessControl Setup",
+            MB_OK | MB_ICONERROR);
         return false;
     }
 
@@ -116,17 +123,41 @@ bool InstallerWindow::CreateAndShow(HINSTANCE instance) {
         instance,
         this);
     if (m_hwnd == nullptr) {
+        ::MessageBoxW(
+            nullptr,
+            L"BrightnessControl Setup could not create its window.",
+            L"BrightnessControl Setup",
+            MB_OK | MB_ICONERROR);
         return false;
     }
 
     ApplyDwmAttributes();
 
-    if (auto res = InitializeGraphics(static_cast<UINT>(clientW), static_cast<UINT>(clientH)); !res) {
+    UINT initW = static_cast<UINT>(std::max(clientW, 1));
+    UINT initH = static_cast<UINT>(std::max(clientH, 1));
+    RECT actualClient{};
+    if (::GetClientRect(m_hwnd, &actualClient)) {
+        initW = static_cast<UINT>(std::max<LONG>(actualClient.right - actualClient.left, 1));
+        initH = static_cast<UINT>(std::max<LONG>(actualClient.bottom - actualClient.top, 1));
+    }
+
+    if (auto res = InitializeGraphics(initW, initH); !res) {
+        const std::wstring errMsg = res.error().message;
         ::DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
+        const std::wstring msgText = std::format(
+            L"BrightnessControl Setup could not initialize graphics.\n\n{}",
+            errMsg);
+        ::MessageBoxW(
+            nullptr,
+            msgText.c_str(),
+            L"BrightnessControl Setup",
+            MB_OK | MB_ICONERROR);
         return false;
     }
 
+    m_graphicsInitialized = true;
+    m_shouldQuitOnDestroy = true;
     Render();
     ::ShowWindow(m_hwnd, SW_SHOW);
     ::UpdateWindow(m_hwnd);
@@ -147,7 +178,11 @@ LRESULT CALLBACK InstallerWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wPar
     }
 
     if (self != nullptr) {
-        return self->HandleMessage(msg, wParam, lParam);
+        try {
+            return self->HandleMessage(msg, wParam, lParam);
+        } catch (...) {
+            return 0;
+        }
     }
     return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -241,7 +276,9 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         m_theme = ui::LoadSystemTheme();
         ui::EnableDarkModeMenus();
         ApplyDwmAttributes();
-        Render();
+        if (m_graphicsInitialized) {
+            Render();
+        }
         return 0;
 
     case WM_DPICHANGED: {
@@ -257,19 +294,25 @@ LRESULT InstallerWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 suggested->bottom - suggested->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        RECT clientRc{};
-        ::GetClientRect(m_hwnd, &clientRc);
-        (void)ResizeGraphics(
-            static_cast<UINT>(std::max<LONG>(clientRc.right - clientRc.left, 1)),
-            static_cast<UINT>(std::max<LONG>(clientRc.bottom - clientRc.top, 1)));
-        Render();
+        if (m_graphicsInitialized) {
+            RECT clientRc{};
+            ::GetClientRect(m_hwnd, &clientRc);
+            (void)ResizeGraphics(
+                static_cast<UINT>(std::max<LONG>(clientRc.right - clientRc.left, 1)),
+                static_cast<UINT>(std::max<LONG>(clientRc.bottom - clientRc.top, 1)));
+            Render();
+        }
         return 0;
     }
 
     case WM_DESTROY:
         StopWorker();
+        m_graphicsInitialized = false;
+        ReleaseDeviceResources();
         m_hwnd = nullptr;
-        ::PostQuitMessage(0);
+        if (m_shouldQuitOnDestroy) {
+            ::PostQuitMessage(0);
+        }
         return 0;
 
     default:
@@ -568,14 +611,28 @@ void InstallerWindow::ReleaseDeviceResources() noexcept {
     m_d3dDevice.Reset();
 }
 
+bool InstallerWindow::HasTextFormats() const noexcept {
+    return m_titleFormat && m_badgeTextFormat && m_bodyFormat && m_bodyBoldFormat &&
+           m_captionFormat && m_pathFormat && m_buttonFormat && m_iconFormat &&
+           m_smallIconFormat;
+}
+
 void InstallerWindow::Render() {
-    if (m_hwnd == nullptr) {
+    if (m_hwnd == nullptr || !m_graphicsInitialized) {
         return;
     }
-    if (!m_d2dContext || !m_swapChain || !m_targetBitmap) {
+    if (!HasTextFormats()) {
+        if (!CreateTextFormats()) {
+            return;
+        }
+    }
+    if (!m_d2dContext || !m_swapChain || !m_targetBitmap || !m_brush) {
         if (!CreateDeviceResources()) {
             return;
         }
+    }
+    if (!HasTextFormats() || !m_d2dContext || !m_swapChain || !m_targetBitmap || !m_brush) {
+        return;
     }
     RenderFrame();
 }
@@ -1042,13 +1099,17 @@ void InstallerWindow::StartOperation() {
         };
 
         Result<void> opResult;
-        if (argsCopy.uninstallMode) {
-            opResult = RunUninstall(argsCopy, progressCb, /*deferSelfDelete=*/true);
-        } else {
-            auto installRes = RunInstall(argsCopy, progressCb);
-            if (!installRes) {
-                opResult = std::unexpected(std::move(installRes.error()));
+        try {
+            if (argsCopy.uninstallMode) {
+                opResult = RunUninstall(argsCopy, progressCb, /*deferSelfDelete=*/true);
+            } else {
+                auto installRes = RunInstall(argsCopy, progressCb);
+                if (!installRes) {
+                    opResult = std::unexpected(std::move(installRes.error()));
+                }
             }
+        } catch (...) {
+            opResult = std::unexpected(Error{ERROR_GEN_FAILURE, L"An unexpected error occurred during setup."});
         }
 
         {

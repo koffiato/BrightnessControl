@@ -5,10 +5,20 @@ extern "C" {
 #include <hidpi.h>
 }
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 
 namespace brightness {
+
+namespace {
+
+constexpr UINT kMaxRawInputBytes = 1024u * 1024u;
+constexpr UINT kMaxPreparsedDataBytes = 1024u * 1024u;
+constexpr DWORD kMaxHidReportsPerBatch = 1024u;
+constexpr ULONG kMaxUsageListLength = 4096u;
+
+} // namespace
 
 BrightnessKeyState ParseConsumerBrightnessUsages(
     std::span<const std::uint16_t> usages) noexcept {
@@ -166,15 +176,18 @@ const std::vector<std::byte>* HidBrightnessListener::GetOrLoadPreparsedData(HAND
 
     UINT ppSize = 0;
     if (::GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, nullptr, &ppSize) == static_cast<UINT>(-1) ||
-        ppSize == 0) {
+        ppSize == 0 ||
+        ppSize > kMaxPreparsedDataBytes) {
         return nullptr;
     }
 
     std::vector<std::byte> ppData(ppSize);
     UINT copied = ppSize;
-    if (::GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, ppData.data(), &copied) == static_cast<UINT>(-1)) {
+    const UINT res = ::GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, ppData.data(), &copied);
+    if (res == static_cast<UINT>(-1) || res == 0 || res > ppSize) {
         return nullptr;
     }
+    ppData.resize(res);
 
     auto [insertedIt, ok] = m_preparsedCache.emplace(hDevice, std::move(ppData));
     (void)ok;
@@ -188,7 +201,8 @@ HidInputBatchResult HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
 
     UINT size = 0;
     if (::GetRawInputData(rawInput, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 ||
-        size < sizeof(RAWINPUTHEADER)) {
+        size < sizeof(RAWINPUTHEADER) ||
+        size > kMaxRawInputBytes) {
         return {};
     }
 
@@ -198,19 +212,32 @@ HidInputBatchResult HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
 
     UINT copied = size;
     const UINT actual = ::GetRawInputData(rawInput, RID_INPUT, m_rawBuffer.data(), &copied, sizeof(RAWINPUTHEADER));
-    if (actual == static_cast<UINT>(-1) || actual < sizeof(RAWINPUTHEADER)) {
+    if (actual == static_cast<UINT>(-1) ||
+        actual < sizeof(RAWINPUTHEADER) ||
+        actual > m_rawBuffer.size()) {
         return {};
     }
 
     const auto* raw = reinterpret_cast<const RAWINPUT*>(m_rawBuffer.data());
-    if (raw->header.dwType != RIM_TYPEHID || raw->data.hid.dwCount == 0 || raw->data.hid.dwSizeHid == 0) {
+    if (raw->header.dwType != RIM_TYPEHID) {
         return {};
     }
 
-    const std::size_t payloadOffset = offsetof(RAWINPUT, data.hid.bRawData);
-    const std::size_t totalReportBytes =
-        static_cast<std::size_t>(raw->data.hid.dwCount) * static_cast<std::size_t>(raw->data.hid.dwSizeHid);
-    if (actual < payloadOffset || (actual - payloadOffset) < totalReportBytes) {
+    constexpr std::size_t kPayloadOffset = offsetof(RAWINPUT, data.hid.bRawData);
+    if (actual < kPayloadOffset) {
+        return {};
+    }
+
+    if (raw->data.hid.dwCount == 0 ||
+        raw->data.hid.dwSizeHid == 0 ||
+        raw->data.hid.dwCount > kMaxHidReportsPerBatch) {
+        return {};
+    }
+
+    const std::size_t availBytes = static_cast<std::size_t>(actual) - kPayloadOffset;
+    if (raw->data.hid.dwSizeHid > availBytes ||
+        static_cast<std::size_t>(raw->data.hid.dwCount) >
+            (availBytes / static_cast<std::size_t>(raw->data.hid.dwSizeHid))) {
         return {};
     }
 
@@ -221,7 +248,7 @@ HidInputBatchResult HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
 
     auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(const_cast<std::byte*>(ppVec->data()));
     const ULONG maxUsages = ::HidP_MaxUsageListLength(HidP_Input, kHidUsagePageConsumer, preparsed);
-    if (maxUsages == 0) {
+    if (maxUsages == 0 || maxUsages > kMaxUsageListLength) {
         return {};
     }
 
@@ -251,15 +278,23 @@ HidInputBatchResult HidBrightnessListener::HandleRawInput(HRAWINPUT rawInput) {
             continue;
         }
 
+        const std::size_t safeCount = std::min<std::size_t>(usageCount, m_usageBuffer.size());
         m_batchBuffer.push_back(ParseConsumerBrightnessUsages(
-            std::span<const std::uint16_t>(m_usageBuffer.data(), usageCount)));
+            std::span<const std::uint16_t>(m_usageBuffer.data(), safeCount)));
     }
 
     return m_tracker.OnReports(deviceId, m_batchBuffer);
 }
 
 KeyTransition HidBrightnessListener::HandleDeviceChange(WPARAM wParam, HANDLE hDevice) {
-    if (wParam == GIDC_REMOVAL && hDevice != nullptr) {
+    if (hDevice == nullptr) {
+        return KeyTransition::Unchanged;
+    }
+    if (wParam == GIDC_ARRIVAL) {
+        m_preparsedCache.erase(hDevice);
+        return KeyTransition::Unchanged;
+    }
+    if (wParam == GIDC_REMOVAL) {
         m_preparsedCache.erase(hDevice);
         return m_tracker.OnDeviceRemoved(reinterpret_cast<std::uintptr_t>(hDevice));
     }
