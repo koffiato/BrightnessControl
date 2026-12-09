@@ -69,29 +69,31 @@ void MonitorWorker::Run(std::stop_token stopToken) {
                 return false;
             };
 
-            if (!hasImmediateWork()) {
-                const auto computeDeadline = [this]() -> std::optional<Clock::time_point> {
-                    if (m_pendingTargets.empty()) {
-                        return std::nullopt;
-                    }
-                    std::optional<Clock::time_point> earliest;
-                    for (const auto& [id, target] : m_pendingTargets) {
-                        (void)target;
-                        if (const auto lastIt = m_lastWriteTimes.find(id); lastIt != m_lastWriteTimes.end()) {
-                            const auto due = lastIt->second + m_throttleInterval;
-                            if (!earliest || due < *earliest) {
-                                earliest = due;
-                            }
+            const auto computeDeadline = [this]() -> std::optional<Clock::time_point> {
+                if (m_pendingTargets.empty()) {
+                    return std::nullopt;
+                }
+                std::optional<Clock::time_point> earliest;
+                for (const auto& [id, target] : m_pendingTargets) {
+                    (void)target;
+                    if (const auto lastIt = m_lastWriteTimes.find(id); lastIt != m_lastWriteTimes.end()) {
+                        const auto due = lastIt->second + m_throttleInterval;
+                        if (!earliest || due < *earliest) {
+                            earliest = due;
                         }
                     }
-                    return earliest;
-                };
+                }
+                return earliest;
+            };
 
+            while (!stopToken.stop_requested() && !hasImmediateWork()) {
                 nextWakeDeadline = computeDeadline();
                 if (nextWakeDeadline) {
                     m_cv.wait_until(lock, stopToken, *nextWakeDeadline, hasImmediateWork);
                 } else {
-                    m_cv.wait(lock, stopToken, hasImmediateWork);
+                    m_cv.wait(lock, stopToken, [this]() {
+                        return m_refreshRequested || !m_pendingTargets.empty();
+                    });
                 }
             }
 

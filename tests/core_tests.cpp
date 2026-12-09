@@ -196,7 +196,7 @@ public:
 
     std::vector<brightness::MonitorInfo> Enumerate(std::stop_token = {}) override {
         ++enumerateCalls;
-        if (throwOnEnumerate) {
+        if (throwOnEnumerate.load()) {
             throw std::runtime_error("Simulated enumeration failure");
         }
         return {
@@ -233,10 +233,10 @@ public:
                 return std::unexpected(brightness::Error{ERROR_OPERATION_ABORTED, L"Cancelled"});
             }
         }
-        if (throwOnWrite) {
+        if (throwOnWrite.load()) {
             throw std::runtime_error("Simulated write exception");
         }
-        if (failWrites) {
+        if (failWrites.load()) {
             return std::unexpected(brightness::Error{ERROR_GEN_FAILURE, L"Simulated I2C failure"});
         }
         std::lock_guard lock(mutex);
@@ -245,9 +245,9 @@ public:
         return {};
     }
 
-    bool failWrites = false;
-    bool throwOnEnumerate = false;
-    bool throwOnWrite = false;
+    std::atomic<bool> failWrites{false};
+    std::atomic<bool> throwOnEnumerate{false};
+    std::atomic<bool> throwOnWrite{false};
     std::chrono::milliseconds writeWaitDuration{0};
     std::atomic<int> enumerateCalls{0};
     std::mutex mutex;
@@ -741,8 +741,10 @@ void TestMonitorWorkerExceptionRecovery() {
     {
         std::unique_lock lock(cbMutex);
         EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return writeResults.size() == std::size_t{1}; }));
-        EXPECT_TRUE(!writeResults[0].has_value());
-        EXPECT_EQ(writeResults[0].error().code, static_cast<std::uint32_t>(ERROR_GEN_FAILURE));
+        if (!writeResults.empty()) {
+            EXPECT_TRUE(!writeResults[0].has_value());
+            EXPECT_EQ(writeResults[0].error().code, static_cast<std::uint32_t>(ERROR_GEN_FAILURE));
+        }
     }
 
     backendPtr->throwOnWrite = false;
@@ -750,7 +752,9 @@ void TestMonitorWorkerExceptionRecovery() {
     {
         std::unique_lock lock(cbMutex);
         EXPECT_TRUE(cbCv.wait_for(lock, std::chrono::seconds{2}, [&] { return writeResults.size() == std::size_t{2}; }));
-        EXPECT_TRUE(writeResults[1].has_value());
+        if (writeResults.size() >= std::size_t{2}) {
+            EXPECT_TRUE(writeResults[1].has_value());
+        }
     }
     EXPECT_EQ(backendPtr->lastByMonitor[1], 65);
 }
