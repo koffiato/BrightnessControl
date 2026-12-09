@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(BrightnessControl VERSION 1.0.0 LANGUAGES CXX)
+project(BrightnessControl VERSION 1.1.2 LANGUAGES CXX)
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/version.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/version.h"
+    @ONLY
+)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +17,9 @@ option(BRIGHTNESS_BUILD_TESTS "Build unit tests for brightness_core" ON)
 
 add_library(brightness_compile_options INTERFACE)
 target_compile_features(brightness_compile_options INTERFACE cxx_std_23)
+target_include_directories(brightness_compile_options INTERFACE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
 target_compile_definitions(brightness_compile_options INTERFACE
     WIN32_LEAN_AND_MEAN
     NOMINMAX
@@ -101,6 +110,7 @@ add_executable(BrightnessControl WIN32
 )
 target_include_directories(BrightnessControl PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/res"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 target_link_libraries(BrightnessControl PRIVATE
     brightness_core
@@ -130,6 +140,7 @@ set_source_files_properties(res/installer.rc PROPERTIES
 )
 target_include_directories(BrightnessControlSetup PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/res"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_BINARY_DIR}/installer_gen/$<CONFIG>"
 )
 target_link_libraries(BrightnessControlSetup PRIVATE

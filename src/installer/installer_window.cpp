@@ -2,6 +2,7 @@
 
 #include "core/raii.hpp"
 #include "installer_resource.h"
+#include "version.h"
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
@@ -676,7 +677,7 @@ void InstallerWindow::RenderFrame() {
     setColor(cardBorder);
     m_d2dContext->DrawRoundedRectangle(ToRounded(m_layout.versionRect, 10.0f), m_brush.Get(), 1.0f);
     setColor(m_theme.textSecondary);
-    constexpr wchar_t kVersion[] = L"v1.0.0";
+    constexpr wchar_t kVersion[] = APP_VERSION_LABEL;
     m_d2dContext->DrawText(kVersion, ARRAYSIZE(kVersion) - 1, m_badgeTextFormat.Get(), ToD2D(m_layout.versionRect), m_brush.Get());
 
     const wchar_t* subtitle = m_args.uninstallMode

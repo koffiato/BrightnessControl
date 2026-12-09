@@ -1,11 +1,12 @@
 #include <winver.h>
 #include "installer_resource.h"
+#include "version.h"
 
 IDI_APP_ICON ICON "app.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION APP_VERSION_RC
+ PRODUCTVERSION APP_VERSION_RC
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -22,11 +23,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "BrightnessControl"
             VALUE "FileDescription", "Windows 11 DDC/CI Brightness Control"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", APP_VERSION_STR
             VALUE "InternalName", "BrightnessControl"
             VALUE "OriginalFilename", "BrightnessControl.exe"
             VALUE "ProductName", "BrightnessControl"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", APP_VERSION_STR
         END
     END
     BLOCK "VarFileInfo"

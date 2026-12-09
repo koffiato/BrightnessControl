@@ -3,6 +3,7 @@
 #include "core/autostart.hpp"
 #include "core/raii.hpp"
 #include "installer_resource.h"
+#include "version.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -22,7 +23,7 @@ namespace brightness::installer {
 namespace {
 
 constexpr wchar_t kAppDisplayName[] = L"BrightnessControl";
-constexpr wchar_t kAppVersion[] = L"1.0.0";
+constexpr wchar_t kAppVersion[] = APP_VERSION_WSTR;
 constexpr wchar_t kAppExeName[] = L"BrightnessControl.exe";
 constexpr wchar_t kUninstallerExeName[] = L"Uninstall.exe";
 constexpr wchar_t kFlyoutWindowClass[] = L"BrightnessControlFlyoutClass";
