@@ -1066,15 +1066,16 @@ void FlyoutWindow::HandleHardwareBrightnessStep(int delta) {
 }
 
 void FlyoutWindow::SyncTrayState() {
-    m_trayIcon.UpdateTooltip(FormatTrayTooltip(m_monitors));
+    const std::wstring tooltip = FormatTrayTooltip(m_monitors);
 
     const auto pct = ComputeTrayBrightnessPercent(m_monitors);
     if (!pct || m_hwnd == nullptr) {
+        m_trayIcon.UpdateTooltip(tooltip);
         return;
     }
 
     m_trayAnim.SnapTo(*pct);
-    m_trayIcon.UpdateVisual(m_trayAnim.BrightnessRatio(), m_trayAnim.RotationRad());
+    m_trayIcon.UpdateState(m_trayAnim.BrightnessRatio(), m_trayAnim.RotationRad(), tooltip);
 }
 
 std::optional<std::size_t> FlyoutWindow::FirstControllableMonitor() const noexcept {

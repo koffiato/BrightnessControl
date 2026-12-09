@@ -38,6 +38,7 @@ public:
     void UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar);
     void UpdateVisual(float brightnessRatio, float rotationRad);
     void UpdateTooltip(std::wstring_view tooltip);
+    void UpdateState(float brightnessRatio, float rotationRad, std::wstring_view tooltip);
     void Recreate();
     void Remove() noexcept;
 
@@ -48,6 +49,7 @@ private:
     static constexpr UINT kTrayIconId = 1;
 
     void ApplyIconIdentity(NOTIFYICONDATAW& nid) const noexcept;
+    void ApplyTooltip(NOTIFYICONDATAW& nid) const noexcept;
     [[nodiscard]] UniqueHIcon BuildCurrentIcon() const;
 
     HWND m_hwnd = nullptr;

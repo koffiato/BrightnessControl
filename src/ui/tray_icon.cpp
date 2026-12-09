@@ -166,6 +166,11 @@ void TrayIcon::ApplyIconIdentity(NOTIFYICONDATAW& nid) const noexcept {
     }
 }
 
+void TrayIcon::ApplyTooltip(NOTIFYICONDATAW& nid) const noexcept {
+    nid.uFlags |= NIF_TIP | NIF_SHOWTIP;
+    ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
+}
+
 UniqueHIcon TrayIcon::BuildCurrentIcon() const {
     const int iconPx = ::GetSystemMetricsForDpi(SM_CXSMICON, m_dpi);
     return CreateSunIcon(iconPx, m_isDarkTaskbar, m_brightnessRatio, m_rotationRad);
@@ -182,10 +187,10 @@ bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
         m_useGuid = useGuid;
         NOTIFYICONDATAW nid{};
         ApplyIconIdentity(nid);
-        nid.uFlags |= NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        nid.uFlags |= NIF_MESSAGE | NIF_ICON;
         nid.uCallbackMessage = m_callbackMsg;
         nid.hIcon = m_icon.Get();
-        ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
+        ApplyTooltip(nid);
 
         if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
             // If a previous instance crashed and left a stale registration, try deleting and re-adding once.
@@ -201,6 +206,11 @@ bool TrayIcon::Add(HWND hwnd, UINT callbackMsg, UINT dpi, bool isDarkTaskbar) {
         ApplyIconIdentity(verNid);
         verNid.uVersion = NOTIFYICON_VERSION_4;
         ::Shell_NotifyIconW(NIM_SETVERSION, &verNid);
+
+        NOTIFYICONDATAW tipNid{};
+        ApplyIconIdentity(tipNid);
+        ApplyTooltip(tipNid);
+        ::Shell_NotifyIconW(NIM_MODIFY, &tipNid);
         return true;
     };
 
@@ -224,6 +234,7 @@ void TrayIcon::UpdateThemeAndDpi(UINT dpi, bool isDarkTaskbar) {
         ApplyIconIdentity(nid);
         nid.uFlags |= NIF_ICON;
         nid.hIcon = newIcon.Get();
+        ApplyTooltip(nid);
         ::Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
     m_icon = std::move(newIcon);
@@ -245,6 +256,7 @@ void TrayIcon::UpdateVisual(float brightnessRatio, float rotationRad) {
         ApplyIconIdentity(nid);
         nid.uFlags |= NIF_ICON;
         nid.hIcon = newIcon.Get();
+        ApplyTooltip(nid);
         ::Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
     m_icon = std::move(newIcon);
@@ -262,9 +274,44 @@ void TrayIcon::UpdateTooltip(std::wstring_view tooltip) {
 
     NOTIFYICONDATAW nid{};
     ApplyIconIdentity(nid);
-    nid.uFlags |= NIF_TIP | NIF_SHOWTIP;
-    ::wcsncpy_s(nid.szTip, m_tooltip.c_str(), _TRUNCATE);
+    ApplyTooltip(nid);
     ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void TrayIcon::UpdateState(float brightnessRatio, float rotationRad, std::wstring_view tooltip) {
+    const float clamped = std::clamp(brightnessRatio, 0.0f, 1.0f);
+    const bool iconChanged = std::fabs(clamped - m_brightnessRatio) >= 0.001f ||
+                             std::fabs(rotationRad - m_rotationRad) >= 0.001f;
+    const bool tooltipChanged = (tooltip != m_tooltip);
+    if (!iconChanged && !tooltipChanged) {
+        return;
+    }
+
+    if (tooltipChanged) {
+        m_tooltip = std::wstring{tooltip};
+    }
+
+    UniqueHIcon newIcon;
+    if (iconChanged) {
+        m_brightnessRatio = clamped;
+        m_rotationRad = rotationRad;
+        newIcon = BuildCurrentIcon();
+    }
+
+    if (m_added && m_hwnd != nullptr) {
+        NOTIFYICONDATAW nid{};
+        ApplyIconIdentity(nid);
+        ApplyTooltip(nid);
+        if (iconChanged) {
+            nid.uFlags |= NIF_ICON;
+            nid.hIcon = newIcon.Get();
+        }
+        ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
+    if (iconChanged) {
+        m_icon = std::move(newIcon);
+    }
 }
 
 void TrayIcon::Recreate() {
